@@ -90,8 +90,10 @@
           <div class="brush-preview-wrap"><div class="brush-preview" id="brushPreview"></div><span id="brushPreviewLabel">柔边圆头</span></div>
           <label class="slider-label"><span>大小</span><span class="slider-value" id="sizeValue">18 px</span><input type="range" id="sizeSlider" min="1" max="500" value="18"></label>
           <label class="slider-label"><span>不透明度</span><span class="slider-value" id="opacityValue">85%</span><input type="range" id="opacitySlider" min="5" max="100" value="85"></label>
-          <p class="pressure-note">兼容数位笔压力控制笔宽；鼠标和手指使用固定笔宽。</p>
-          <div class="brush-presets" id="brushPresets" hidden><button data-preset="soft">柔边圆头</button><button data-preset="pencil">铅笔</button><button data-preset="marker">马克笔</button><button data-preset="pixel">像素笔</button></div>
+          <label class="slider-label"><span>笔触稳定</span><span class="slider-value" id="stabilizationValue">25%</span><input type="range" id="stabilizationSlider" min="0" max="100" value="25" aria-label="笔触稳定程度"></label>
+          <label class="slider-label"><span>压力响应</span><span class="slider-value" id="pressureSensitivityValue">50%</span><input type="range" id="pressureSensitivitySlider" min="0" max="100" value="50" aria-label="数位笔压力响应灵敏度"></label>
+          <p class="pressure-note">稳定器帮助抑制手抖；数位笔可用压力响应控制粗细与浓淡，鼠标和手指保持固定压力。</p>
+          <div class="brush-presets" id="brushPresets" hidden><button data-preset="soft">柔边圆头</button><button data-preset="pencil">铅笔</button><button data-preset="ink">钢笔墨线</button><button data-preset="airbrush">柔雾喷枪</button><button data-preset="marker">马克笔</button><button data-preset="pixel">像素笔</button></div>
           <label class="select-label"><span>形状样式</span><select id="shapeStyle"><option value="stroke">描边</option><option value="fill">填充</option><option value="both">填充＋描边</option></select></label>
         </section>
         <section class="panel-section liquify-section">

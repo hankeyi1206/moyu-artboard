@@ -17,6 +17,7 @@
   };
   const state = {
     tool: 'brush', color: '#236d60', size: 18, opacity: .85, brushPreset: 'soft', pixelMode: false,
+    stabilization: 25, pressureSensitivity: 50,
     liquifyRadius: 64, liquifyStrength: 35, liquifyCursorPoint: null,
     symmetry: false, shapeStyle: 'stroke', fillTolerance: 30, sampleAllLayers: false,
     zoom: 1, panX: 0, panY: 0, baseW: 700, baseH: 525,
@@ -196,13 +197,19 @@
     els.brushPreview.style.background = state.color;
     els.brushPreview.style.width = `${Math.max(14, Math.min(36, 14 + state.size / 8))}px`;
     els.brushPreview.style.height = els.brushPreview.style.width;
-    const label = {soft:'柔边圆头',pencil:'铅笔',marker:'马克笔',pixel:'像素笔'}[state.brushPreset] || '柔边圆头';
+    const label = {soft:'柔边圆头',pencil:'铅笔',ink:'钢笔墨线',airbrush:'柔雾喷枪',marker:'马克笔',pixel:'像素笔'}[state.brushPreset] || '柔边圆头';
     els.brushPreviewLabel.textContent = label;
     $('brushPresetBtn').textContent = `${label} ▾`;
   }
+  function updateBrushControlReadouts() {
+    $('stabilizationSlider').value = String(state.stabilization);
+    $('stabilizationValue').textContent = `${state.stabilization}%`;
+    $('pressureSensitivitySlider').value = String(state.pressureSensitivity);
+    $('pressureSensitivityValue').textContent = `${state.pressureSensitivity}%`;
+  }
   function updateToolStatus() {
     const toolNames = {brush:'画笔',eraser:'橡皮擦',line:'直线',rect:'矩形',ellipse:'椭圆',fill:'油漆桶',select:'矩形选区',lasso:'自由套索',polygon:'多边形套索',liquify:'液化位移笔',eyedrop:'吸管',pan:'移动画布'};
-    const presetNames = {soft:'柔边',pencil:'铅笔',marker:'马克笔',pixel:'像素笔'};
+    const presetNames = {soft:'柔边',pencil:'铅笔',ink:'钢笔墨线',airbrush:'喷枪',marker:'马克笔',pixel:'像素笔'};
     els.toolStatus.textContent = state.tool === 'liquify' ? `液化位移 · 半径 ${state.liquifyRadius} px · ${state.liquifyStrength}%` : `${state.tool === 'brush' ? (presetNames[state.brushPreset] || '画笔') : (toolNames[state.tool] || '画笔')} · ${state.size} px`;
     updateBrushPreview();
   }
@@ -370,7 +377,7 @@
           state.saveRequested = false;
           const revision = state.revision, layers = [];
           for (const layer of state.layers) layers.push({ id: layer.id, name: layer.name, groupId: layer.groupId || null, opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode, adjustments: normalizeAdjustments(layer.adjustments), image: layer.canvas.toDataURL('image/png') });
-          const record = { id: 'active-work', title: els.project.value || '未命名作品', width: W, height: H, layers, groups: state.groups.map(group => ({ ...group })), activeId: state.activeId, frames: state.frames, frameIndex: state.frameIndex, animLayerId: state.animLayerId, fps: Number($('fpsSelect').value), color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode, liquifyRadius: state.liquifyRadius, liquifyStrength: state.liquifyStrength, symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers, updated: Date.now() };
+          const record = { id: 'active-work', title: els.project.value || '未命名作品', width: W, height: H, layers, groups: state.groups.map(group => ({ ...group })), activeId: state.activeId, frames: state.frames, frameIndex: state.frameIndex, animLayerId: state.animLayerId, fps: Number($('fpsSelect').value), color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode, stabilization: state.stabilization, pressureSensitivity: state.pressureSensitivity, liquifyRadius: state.liquifyRadius, liquifyStrength: state.liquifyStrength, symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers, updated: Date.now() };
           await new Promise((resolve, reject) => { const tx = state.db.transaction('works', 'readwrite'); tx.objectStore('works').put(record); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
           if (state.revision !== revision) state.saveRequested = true;
           if (!state.saveRequested) { state.dirty = false; setStatus('已保存在本机', true); }
@@ -454,7 +461,10 @@
       $('fpsSelect').value = ['2', '4', '6', '8', '12'].includes(String(record.fps)) ? String(record.fps) : '4';
       if (record.color) setColor(record.color); if (record.size) { state.size = record.size; els.size.value = String(state.size); els.sizeValue.textContent = `${state.size} px`; }
       if (record.opacity) { state.opacity = record.opacity; els.opacity.value = String(Math.round(state.opacity * 100)); els.opacityValue.textContent = `${Math.round(state.opacity * 100)}%`; }
-      state.brushPreset = record.brushPreset || 'soft'; setPixelMode(Boolean(record.pixelMode)); setSymmetry(Boolean(record.symmetry));
+      state.brushPreset = ['soft', 'pencil', 'ink', 'airbrush', 'marker', 'pixel'].includes(record.brushPreset) ? record.brushPreset : 'soft';
+      state.stabilization = Math.max(0, Math.min(100, Number(record.stabilization ?? 25)));
+      state.pressureSensitivity = Math.max(0, Math.min(100, Number(record.pressureSensitivity ?? 50))); updateBrushControlReadouts();
+      setPixelMode(Boolean(record.pixelMode)); setSymmetry(Boolean(record.symmetry));
       state.liquifyRadius = Math.max(4, Math.min(200, Number(record.liquifyRadius) || 64));
       state.liquifyStrength = Math.max(5, Math.min(100, Number(record.liquifyStrength) || 35)); updateLiquifyControls();
       state.shapeStyle = ['stroke', 'fill', 'both'].includes(record.shapeStyle) ? record.shapeStyle : 'stroke'; $('shapeStyle').value = state.shapeStyle;
@@ -496,19 +506,33 @@
     return event?.pointerType === 'pen' && Number.isFinite(event.pressure) && event.pressure > 0 ? Math.max(.05, Math.min(1, event.pressure)) : null;
   }
   function pressureBetween(a, b) { return a === null && b === null ? null : ((a ?? 1) + (b ?? 1)) / 2; }
+  function pressureResponse(pressure) {
+    if (pressure === null) return null;
+    const exponent = 1.7 - state.pressureSensitivity / 100 * 1.15;
+    return Math.pow(Math.max(.05, Math.min(1, pressure)), exponent);
+  }
+  function stabilizedPoint(drawing, point) {
+    const amount = drawing.stabilization ?? 0;
+    if (amount <= 0 || state.pixelMode || state.brushPreset === 'pixel') return point;
+    const follow = 1 - amount / 100 * .65;
+    return { x: drawing.current.x + (point.x - drawing.current.x) * follow, y: drawing.current.y + (point.y - drawing.current.y) * follow };
+  }
   function drawSegment(ctx, a, b, tool, pressure = null) {
+    const response = pressureResponse(pressure);
     const pixel = state.pixelMode || state.brushPreset === 'pixel';
     let width = state.size;
     if (state.brushPreset === 'pencil') width *= .72;
     if (state.brushPreset === 'marker') width *= 1.25;
-    if (pressure !== null) width *= .15 + pressure * .85;
+    if (state.brushPreset === 'ink') width *= .9;
+    if (response !== null) width *= .15 + response * .85;
     if (pixel) width = Math.max(GRID, Math.round(width / GRID) * GRID);
     const snap = point => pixel ? { x: Math.floor(point.x / GRID) * GRID + GRID / 2, y: Math.floor(point.y / GRID) * GRID + GRID / 2 } : point;
     a = snap(a); b = snap(b);
-    ctx.save(); ctx.globalAlpha = (tool === 'eraser' ? state.opacity : state.opacity * (state.brushPreset === 'pencil' ? .62 : state.brushPreset === 'marker' ? .72 : 1)) * (pressure === null ? 1 : .55 + pressure * .45);
+    const presetOpacity = { pencil: .62, marker: .72, airbrush: .32 }[state.brushPreset] || 1;
+    ctx.save(); ctx.globalAlpha = (tool === 'eraser' ? state.opacity : state.opacity * presetOpacity) * (response === null ? 1 : .55 + response * .45);
     ctx.globalCompositeOperation = tool === 'eraser' ? 'destination-out' : 'source-over';
     ctx.strokeStyle = state.color; ctx.fillStyle = state.color; ctx.lineWidth = width; ctx.lineCap = pixel ? 'square' : 'round'; ctx.lineJoin = pixel ? 'bevel' : 'round';
-    if (state.brushPreset === 'soft' && !pixel && tool !== 'eraser') { ctx.shadowColor = state.color; ctx.shadowBlur = Math.min(width * .14, 14); }
+    if (!pixel && tool !== 'eraser' && ['soft', 'airbrush'].includes(state.brushPreset)) { ctx.shadowColor = state.color; ctx.shadowBlur = Math.min(width * (state.brushPreset === 'airbrush' ? .65 : .14), state.brushPreset === 'airbrush' ? 40 : 14); }
     if (a.x === b.x && a.y === b.y && pixel) { ctx.fillRect(a.x - width / 2, a.y - width / 2, width, width); }
     else if (a.x === b.x && a.y === b.y) { ctx.beginPath(); ctx.arc(a.x, a.y, Math.max(.5, width / 2), 0, Math.PI * 2); ctx.fill(); }
     else { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
@@ -802,7 +826,7 @@
       state.drawing = { id: event.pointerId, start: point, tool: 'select' }; paintSelection(point, point); return;
     }
     if (['line', 'rect', 'ellipse'].includes(state.tool)) { pushUndo(layer); state.drawing = { id: event.pointerId, start: point, current: point, tool: state.tool }; drawShape(els.overlay.getContext('2d'), state.tool, point, point, true); return; }
-    pushUndo(layer); const pressure = pointerPressure(event); state.drawing = { id: event.pointerId, current: point, currentPressure: pressure, tool: state.tool };
+    pushUndo(layer); const pressure = pointerPressure(event); state.drawing = { id: event.pointerId, current: point, currentPressure: pressure, stabilization: state.stabilization, tool: state.tool };
     withSymmetry(layer.ctx, () => drawSegment(layer.ctx, point, point, state.tool, pressure));
   }
   function moveOperation(event) {
@@ -827,7 +851,8 @@
     if (['line', 'rect', 'ellipse'].includes(drawing.tool)) { drawing.current = constrainedShapeEnd(drawing.start, point, drawing.tool, event.shiftKey); clearOverlay(); drawShape(els.overlay.getContext('2d'), drawing.tool, drawing.start, drawing.current, true); return; }
     const layer = activeLayer(); if (!layer) return;
     const pressure = pointerPressure(event), segmentPressure = pressureBetween(drawing.currentPressure ?? null, pressure);
-    withSymmetry(layer.ctx, () => drawSegment(layer.ctx, drawing.current, point, drawing.tool, segmentPressure)); drawing.current = point; drawing.currentPressure = pressure;
+    const strokePoint = stabilizedPoint(drawing, point);
+    withSymmetry(layer.ctx, () => drawSegment(layer.ctx, drawing.current, strokePoint, drawing.tool, segmentPressure)); drawing.current = strokePoint; drawing.currentPressure = pressure;
   }
   function finishOperation(event) {
     if (state.pointers.size >= 2) { state.gesture = null; state.pointers.delete(event.pointerId); return; }
@@ -1039,6 +1064,7 @@
       const project = {
         format: 'moyu-artboard', version: 2, title: els.project.value || '未命名作品', width: W, height: H,
         color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode,
+        stabilization: state.stabilization, pressureSensitivity: state.pressureSensitivity,
         liquifyRadius: state.liquifyRadius, liquifyStrength: state.liquifyStrength,
         symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers,
         activeId: state.activeId, animLayerId: state.animLayerId, frameIndex: state.frameIndex, fps: Number($('fpsSelect').value),
@@ -1218,7 +1244,9 @@
       state.sampleAllLayers = Boolean(project.sampleAllLayers); $('sampleAllLayers').checked = state.sampleAllLayers;
       state.liquifyRadius = Math.max(4, Math.min(200, Number(project.liquifyRadius) || 64));
       state.liquifyStrength = Math.max(5, Math.min(100, Number(project.liquifyStrength) || 35)); updateLiquifyControls();
-      state.symmetry = Boolean(project.symmetry); state.pixelMode = Boolean(project.pixelMode); state.brushPreset = ['soft', 'pencil', 'marker', 'pixel'].includes(project.brushPreset) ? project.brushPreset : 'soft';
+      state.symmetry = Boolean(project.symmetry); state.pixelMode = Boolean(project.pixelMode); state.brushPreset = ['soft', 'pencil', 'ink', 'airbrush', 'marker', 'pixel'].includes(project.brushPreset) ? project.brushPreset : 'soft';
+      state.stabilization = Math.max(0, Math.min(100, Number(project.stabilization ?? 25)));
+      state.pressureSensitivity = Math.max(0, Math.min(100, Number(project.pressureSensitivity ?? 50))); updateBrushControlReadouts();
       setSymmetry(state.symmetry); setPixelMode(state.pixelMode); setColor(/^#[0-9a-f]{6}$/i.test(project.color || '') ? project.color : '#236d60');
       state.size = Math.max(1, Math.min(500, Number(project.size) || 18)); els.size.value = String(state.size); els.sizeValue.textContent = `${state.size} px`;
       state.opacity = Math.max(.05, Math.min(1, Number(project.opacity) || .85)); els.opacity.value = String(Math.round(state.opacity * 100)); els.opacityValue.textContent = `${Math.round(state.opacity * 100)}%`;
@@ -1316,6 +1344,8 @@
   $('swapColors').addEventListener('click', () => { setColor(state.color === '#ffffff' ? '#236d60' : '#ffffff'); scheduleSave(); });
   els.size.addEventListener('input', () => { state.size = Number(els.size.value); els.sizeValue.textContent = `${state.size} px`; updateToolStatus(); scheduleSave(); });
   els.opacity.addEventListener('input', () => { state.opacity = Number(els.opacity.value) / 100; els.opacityValue.textContent = `${els.opacity.value}%`; scheduleSave(); });
+  $('stabilizationSlider').addEventListener('input', () => { state.stabilization = Number($('stabilizationSlider').value); updateBrushControlReadouts(); scheduleSave(); });
+  $('pressureSensitivitySlider').addEventListener('input', () => { state.pressureSensitivity = Number($('pressureSensitivitySlider').value); updateBrushControlReadouts(); scheduleSave(); });
   $('liquifyRadius').addEventListener('input', () => { state.liquifyRadius = Number($('liquifyRadius').value); updateLiquifyControls(); updateToolStatus(); if (!els.liquifyCursor.hidden && state.liquifyCursorPoint) updateLiquifyCursor(state.liquifyCursorPoint); scheduleSave(); });
   $('liquifyStrength').addEventListener('input', () => { state.liquifyStrength = Number($('liquifyStrength').value); updateLiquifyControls(); updateToolStatus(); scheduleSave(); });
   $('brushPresetBtn').addEventListener('click', () => { els.presets.hidden = !els.presets.hidden; });
@@ -1393,7 +1423,7 @@
     const first = makeLayer('图层 1'); state.layers.push(first); state.activeId = first.id;
     renderLayers(); renderLayerList(); renderPalette(); setColor(state.color);
     els.size.value = String(state.size); els.sizeValue.textContent = `${state.size} px`; els.opacity.value = String(Math.round(state.opacity * 100)); els.opacityValue.textContent = `${Math.round(state.opacity * 100)}%`;
-    updateLiquifyControls(); updateToolStatus(); updateHistoryButtons(); fitToScreen.resetView = true; fitToScreen();
+    updateLiquifyControls(); updateBrushControlReadouts(); updateToolStatus(); updateHistoryButtons(); fitToScreen.resetView = true; fitToScreen();
     await restoreDraft(); scheduleFit();
   }
   init();
