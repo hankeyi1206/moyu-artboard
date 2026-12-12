@@ -1,6 +1,7 @@
 (() => {
   'use strict';
-  const W = 1200, H = 900, HISTORY_LIMIT = 8, GRID = 10;
+  let W = 1200, H = 900;
+  const HISTORY_LIMIT = 8, GRID = 10;
   const $ = (id) => document.getElementById(id);
   const els = {
     artboard: $('artboard'), viewport: $('viewport'), overlay: $('overlayCanvas'), onion: $('onionCanvas'),
@@ -11,14 +12,15 @@
     size: $('sizeSlider'), sizeValue: $('sizeValue'), opacity: $('opacitySlider'), opacityValue: $('opacityValue'),
     brushPreview: $('brushPreview'), brushPreviewLabel: $('brushPreviewLabel'), presets: $('brushPresets'),
     layerList: $('layerList'), layerCount: $('layerCount'), layerOpacity: $('layerOpacitySlider'), layerOpacityValue: $('layerOpacityValue'),
-    timeline: $('timeline'), frames: $('framesList'), play: $('playBtn'), onionBtn: $('onionBtn'), dialog: $('helpDialog'),
+    timeline: $('timeline'), frames: $('framesList'), play: $('playBtn'), onionBtn: $('onionBtn'), dialog: $('helpDialog'), dimensions: $('dimensionLabel'),
     inspector: $('inspector'),
   };
   const state = {
     tool: 'brush', color: '#236d60', size: 18, opacity: .85, brushPreset: 'soft', pixelMode: false,
-    symmetry: false, zoom: 1, panX: 0, panY: 0, baseW: 700, baseH: 525,
+    symmetry: false, shapeStyle: 'stroke', fillTolerance: 30, sampleAllLayers: false,
+    zoom: 1, panX: 0, panY: 0, baseW: 700, baseH: 525,
     layers: [], activeId: null, selectedRect: null, drawing: null, panDrag: null, pointers: new Map(),
-    gesture: null, spaceDown: false, dirty: false, saveTimer: null, db: null, savePromise: null,
+    gesture: null, spaceDown: false, dirty: false, revision: 0, saveRequested: false, saveTimer: null, db: null, savePromise: null,
     frames: [], frameIndex: 0, animLayerId: null, playing: false, playTimer: null, frameBusy: false,
     onionEnabled: false,
   };
@@ -87,7 +89,7 @@
     paletteColors.forEach(color => {
       const swatch = document.createElement('button'); swatch.type = 'button'; swatch.className = `swatch${state.color.toLowerCase() === color.toLowerCase() ? ' active' : ''}`;
       swatch.style.background = color; swatch.title = color; swatch.setAttribute('aria-label', `选择颜色 ${color}`);
-      swatch.addEventListener('click', () => setColor(color)); els.palette.append(swatch);
+      swatch.addEventListener('click', () => { setColor(color); scheduleSave(); }); els.palette.append(swatch);
     });
   }
   function setColor(color) {
@@ -101,6 +103,7 @@
     els.brushPreview.style.height = els.brushPreview.style.width;
     const label = {soft:'柔边圆头',pencil:'铅笔',marker:'马克笔',pixel:'像素笔'}[state.brushPreset] || '柔边圆头';
     els.brushPreviewLabel.textContent = label;
+    $('brushPresetBtn').textContent = `${label} ▾`;
   }
   function updateToolStatus() {
     const toolNames = {brush:'画笔',eraser:'橡皮擦',line:'直线',rect:'矩形',ellipse:'椭圆',fill:'油漆桶',select:'矩形选区',eyedrop:'吸管',pan:'移动画布'};
@@ -172,8 +175,12 @@
     }
   }
   function scheduleSave() {
+    state.revision++;
+    state.dirty = true;
+    if (state.savePromise) state.saveRequested = true;
+    els.saveState.textContent = '有未保存更改';
     if (state.saveTimer) clearTimeout(state.saveTimer);
-    state.saveTimer = setTimeout(() => saveDraft(true), 1600);
+    state.saveTimer = setTimeout(() => { state.saveTimer = null; saveDraft(true); }, 1600);
   }
   function setStatus(text, temporary = false) {
     els.saveState.textContent = text;
@@ -189,18 +196,23 @@
   }
   function canvasBlob(canvas) { return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('无法生成画布快照')), 'image/png')); }
   async function saveDraft(quiet = false) {
-    if (state.savePromise) return state.savePromise;
+    if (state.savePromise) { state.saveRequested = true; if (!quiet) setStatus('正在保存…'); return state.savePromise; }
+    if (state.saveTimer) { clearTimeout(state.saveTimer); state.saveTimer = null; }
     state.savePromise = (async () => {
       try {
         if (!state.db) state.db = await openDatabase();
         if (!quiet) setStatus('正在保存…');
-        const layers = [];
-        for (const layer of state.layers) layers.push({ id: layer.id, name: layer.name, opacity: layer.opacity, visible: layer.visible, blob: await canvasBlob(layer.canvas) });
-        const record = { id: 'active-work', title: els.project.value || '未命名作品', layers, activeId: state.activeId, frames: state.frames, frameIndex: state.frameIndex, animLayerId: state.animLayerId, color: state.color, size: state.size, opacity: state.opacity, updated: Date.now() };
-        await new Promise((resolve, reject) => { const tx = state.db.transaction('works', 'readwrite'); tx.objectStore('works').put(record); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
-        state.dirty = false; setStatus('已保存在本机', true);
+        do {
+          state.saveRequested = false;
+          const revision = state.revision, layers = [];
+          for (const layer of state.layers) layers.push({ id: layer.id, name: layer.name, opacity: layer.opacity, visible: layer.visible, blob: await canvasBlob(layer.canvas) });
+          const record = { id: 'active-work', title: els.project.value || '未命名作品', width: W, height: H, layers, activeId: state.activeId, frames: state.frames, frameIndex: state.frameIndex, animLayerId: state.animLayerId, color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode, symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers, updated: Date.now() };
+          await new Promise((resolve, reject) => { const tx = state.db.transaction('works', 'readwrite'); tx.objectStore('works').put(record); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+          if (state.revision !== revision) state.saveRequested = true;
+          if (!state.saveRequested) { state.dirty = false; setStatus('已保存在本机', true); }
+        } while (state.saveRequested);
       } catch (err) {
-        console.warn('本机保存失败', err); setStatus('本机保存失败');
+        console.warn('本机保存失败', err); state.dirty = true; setStatus('本机保存失败');
       } finally { state.savePromise = null; }
     })();
     return state.savePromise;
@@ -212,16 +224,58 @@
       img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('读取本地作品失败')); }; img.src = url;
     });
   }
-  function loadDataUrlToCanvas(src, canvas) {
+  function loadDataUrlToCanvas(src, canvas, width = W, height = H) {
     return new Promise((resolve, reject) => {
-      const img = new Image(); img.onload = () => { const ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, W, H); ctx.drawImage(img, 0, 0, W, H); resolve(); }; img.onerror = reject; img.src = src;
+      const img = new Image(); img.onload = () => { const ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, width, height); ctx.drawImage(img, 0, 0, width, height); resolve(); }; img.onerror = reject; img.src = src;
     });
+  }
+  function setBackingDimensions(width, height) {
+    W = width; H = height;
+    [els.overlay, els.onion].forEach(canvas => { canvas.width = W; canvas.height = H; });
+    els.dimensions.textContent = `${W} × ${H} px`;
+  }
+  function resizeFrameSource(src, oldWidth, oldHeight, width, height, preserve) {
+    return new Promise((resolve, reject) => {
+      const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
+      if (!preserve) { resolve(canvas.toDataURL('image/png')); return; }
+      const img = new Image();
+      img.onload = () => { canvas.getContext('2d').drawImage(img, Math.round((width - oldWidth) / 2), Math.round((height - oldHeight) / 2)); resolve(canvas.toDataURL('image/png')); };
+      img.onerror = reject; img.src = src;
+    });
+  }
+  async function applyCanvasDimensions(width, height, preserve = true) {
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width < 64 || height < 64 || width > 4096 || height > 4096) { toastStatus('尺寸须在 64–4096 像素之间'); return false; }
+    if (width * height * (state.layers.length + state.frames.length) > 40_000_000) { toastStatus('当前图层或动画帧较多，请减小画布尺寸'); return false; }
+    if (width === W && height === H) { $('canvasSizeDialog').close(); return true; }
+    const oldWidth = W, oldHeight = H;
+    for (const layer of state.layers) {
+      const copy = document.createElement('canvas'); copy.width = oldWidth; copy.height = oldHeight; copy.getContext('2d').drawImage(layer.canvas, 0, 0);
+      layer.canvas.width = width; layer.canvas.height = height; layer.ctx = layer.canvas.getContext('2d', { willReadFrequently: true });
+      if (preserve) layer.ctx.drawImage(copy, Math.round((width - oldWidth) / 2), Math.round((height - oldHeight) / 2));
+      layer.undo.length = 0; layer.redo.length = 0;
+    }
+    setBackingDimensions(width, height);
+    try {
+      state.frames = await Promise.all(state.frames.map(frame => resizeFrameSource(frame.src, oldWidth, oldHeight, width, height, preserve).then(src => ({ ...frame, src }))));
+      const animationLayer = findLayer(state.animLayerId);
+      if (animationLayer && state.frames[state.frameIndex]) await loadDataUrlToCanvas(state.frames[state.frameIndex].src, animationLayer.canvas);
+    } catch (err) { console.warn('调整动画帧尺寸失败', err); toastStatus('部分动画帧未能调整'); }
+    cancelSelection(); renderLayers(); renderLayerList(); renderFrames(); renderOnion(); updateHistoryButtons();
+    fitToScreen.resetView = true; fitToScreen(); markDirty();
+    $('canvasSizeDialog').close(); toastStatus(`画布已调整为 ${width} × ${height}`); return true;
+  }
+  function openCanvasSizeDialog() {
+    $('canvasWidth').value = String(W); $('canvasHeight').value = String(H);
+    const preset = `${W}x${H}`; $('canvasPreset').value = [...$('canvasPreset').options].some(option => option.value === preset) ? preset : 'custom';
+    $('canvasSizeDialog').showModal();
   }
   async function restoreDraft() {
     try {
       state.db = await openDatabase();
       const record = await new Promise((resolve, reject) => { const req = state.db.transaction('works', 'readonly').objectStore('works').get('active-work'); req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
       if (!record || !record.layers?.length) return;
+      const savedWidth = Number(record.width) || 1200, savedHeight = Number(record.height) || 900;
+      if (savedWidth >= 64 && savedHeight >= 64 && savedWidth <= 4096 && savedHeight <= 4096) setBackingDimensions(savedWidth, savedHeight);
       state.layers.forEach(layer => layer.canvas.remove()); state.layers = [];
       for (const meta of record.layers) {
         const layer = makeLayer(meta.name || '图层'); layer.id = meta.id; layer.opacity = meta.opacity ?? 1; layer.visible = meta.visible !== false;
@@ -232,6 +286,10 @@
       state.frameIndex = Math.min(record.frameIndex || 0, Math.max(0, state.frames.length - 1)); state.animLayerId = record.animLayerId || null;
       if (record.color) setColor(record.color); if (record.size) { state.size = record.size; els.size.value = String(state.size); els.sizeValue.textContent = `${state.size} px`; }
       if (record.opacity) { state.opacity = record.opacity; els.opacity.value = String(Math.round(state.opacity * 100)); els.opacityValue.textContent = `${Math.round(state.opacity * 100)}%`; }
+      state.brushPreset = record.brushPreset || 'soft'; setPixelMode(Boolean(record.pixelMode)); setSymmetry(Boolean(record.symmetry));
+      state.shapeStyle = ['stroke', 'fill', 'both'].includes(record.shapeStyle) ? record.shapeStyle : 'stroke'; $('shapeStyle').value = state.shapeStyle;
+      state.fillTolerance = Math.max(0, Math.min(100, Number(record.fillTolerance ?? 30))); $('fillTolerance').value = String(state.fillTolerance); $('fillToleranceValue').textContent = String(state.fillTolerance);
+      state.sampleAllLayers = Boolean(record.sampleAllLayers); $('sampleAllLayers').checked = state.sampleAllLayers;
       renderLayers(); renderLayerList(); updateHistoryButtons(); renderFrames(); renderOnion(); els.hint.classList.add('hidden'); setStatus('已载入本机草稿');
     } catch (err) { console.warn('载入草稿失败', err); setStatus('新建画布'); }
   }
@@ -276,15 +334,27 @@
   }
   function drawShape(ctx, tool, start, end, preview = false) {
     const draw = () => {
-      ctx.save(); ctx.globalAlpha = state.opacity; ctx.strokeStyle = state.color; ctx.lineWidth = state.size; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.save(); ctx.globalAlpha = preview ? Math.min(.28, state.opacity) : state.opacity; ctx.strokeStyle = state.color; ctx.fillStyle = state.color; ctx.lineWidth = state.size; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
       if (preview) ctx.setLineDash([8, 6]);
       ctx.beginPath();
       if (tool === 'line') { ctx.moveTo(start.x, start.y); ctx.lineTo(end.x, end.y); }
       if (tool === 'rect') ctx.rect(start.x, start.y, end.x - start.x, end.y - start.y);
       if (tool === 'ellipse') ctx.ellipse((start.x + end.x) / 2, (start.y + end.y) / 2, Math.abs(end.x - start.x) / 2, Math.abs(end.y - start.y) / 2, 0, 0, Math.PI * 2);
-      ctx.stroke(); ctx.restore();
+      const wantsFill = tool !== 'line' && state.shapeStyle !== 'stroke';
+      const wantsStroke = preview || tool === 'line' || state.shapeStyle !== 'fill';
+      if (wantsFill) ctx.fill(); if (wantsStroke) ctx.stroke(); ctx.restore();
     };
     withSymmetry(ctx, draw);
+  }
+  function constrainedShapeEnd(start, end, tool, constrain) {
+    if (!constrain) return end;
+    const dx = end.x - start.x, dy = end.y - start.y;
+    if (tool === 'line') {
+      const length = Math.hypot(dx, dy), angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+      return { x: start.x + Math.cos(angle) * length, y: start.y + Math.sin(angle) * length };
+    }
+    const side = Math.min(Math.abs(dx), Math.abs(dy));
+    return { x: start.x + Math.sign(dx || 1) * side, y: start.y + Math.sign(dy || 1) * side };
   }
   function clearOverlay() { els.overlay.getContext('2d').clearRect(0, 0, W, H); }
   function paintSelection(start, end) {
@@ -296,17 +366,19 @@
   function cancelSelection() { state.selectedRect = null; clearOverlay(); $('clearSelectionBtn').hidden = true; $('deleteSelectionBtn').hidden = true; }
   function floodFill(x, y) {
     const layer = activeLayer(); if (!layer) return;
+    if (W * H > 5_000_000) { toastStatus('当前画布较大，油漆桶暂限 500 万像素以内使用'); return; }
     const ix = Math.floor(x), iy = Math.floor(y); if (ix < 0 || iy < 0 || ix >= W || iy >= H) return;
-    const image = layer.ctx.getImageData(0, 0, W, H), data = image.data, start = (iy * W + ix) * 4;
+    const sourceCanvas = state.sampleAllLayers ? compositeCanvas() : layer.canvas;
+    const image = sourceCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H), data = image.data, start = (iy * W + ix) * 4;
     const target = [data[start], data[start + 1], data[start + 2], data[start + 3]];
     const color = [parseInt(state.color.slice(1, 3), 16), parseInt(state.color.slice(3, 5), 16), parseInt(state.color.slice(5, 7), 16), Math.round(state.opacity * 255)];
     if (target[3] === color[3] && target[0] === color[0] && target[1] === color[1] && target[2] === color[2]) return;
-    const tol = 30, visited = new Uint8Array(W * H), stack = new Int32Array(W * H); let top = 0;
-    const matches = (offset) => data[offset + 3] === target[3] && Math.abs(data[offset] - target[0]) <= tol && Math.abs(data[offset + 1] - target[1]) <= tol && Math.abs(data[offset + 2] - target[2]) <= tol;
+    const tol = state.fillTolerance, visited = new Uint8Array(W * H), stack = new Int32Array(W * H); let top = 0;
+    const matches = (offset) => Math.abs(data[offset + 3] - target[3]) <= tol && Math.abs(data[offset] - target[0]) <= tol && Math.abs(data[offset + 1] - target[1]) <= tol && Math.abs(data[offset + 2] - target[2]) <= tol;
     const enqueue = pixel => {
       if (pixel < 0 || pixel >= W * H || visited[pixel]) return;
       visited[pixel] = 1;
-      if (matches(pixel * 4)) stack[top++] = pixel;
+      if (matches(pixel * 4)) { stack[top++] = pixel; visited[pixel] = 2; }
     };
     enqueue(iy * W + ix);
     while (top) {
@@ -315,7 +387,12 @@
       const px = pixel % W, py = (pixel / W) | 0;
       if (px) enqueue(pixel - 1); if (px < W - 1) enqueue(pixel + 1); if (py) enqueue(pixel - W); if (py < H - 1) enqueue(pixel + W);
     }
-    layer.ctx.putImageData(image, 0, 0); onContentChanged(layer);
+      if (state.sampleAllLayers) {
+        const filled = layer.ctx.getImageData(0, 0, W, H);
+        for (let pixel = 0; pixel < W * H; pixel++) if (visited[pixel] === 2) { const offset = pixel * 4; filled.data[offset] = color[0]; filled.data[offset + 1] = color[1]; filled.data[offset + 2] = color[2]; filled.data[offset + 3] = color[3]; }
+        layer.ctx.putImageData(filled, 0, 0);
+      } else layer.ctx.putImageData(image, 0, 0);
+      onContentChanged(layer);
   }
   function sampleColor(x, y) {
     const composite = document.createElement('canvas'); composite.width = W; composite.height = H; const ctx = composite.getContext('2d', { willReadFrequently: true });
@@ -345,7 +422,7 @@
     if (state.panDrag?.id === event.pointerId) { const p = cssPoint(event); state.panX = state.panDrag.panX + p.x - state.panDrag.start.x; state.panY = state.panDrag.panY + p.y - state.panDrag.start.y; applyView(); return; }
     const drawing = state.drawing; if (!drawing || drawing.id !== event.pointerId) return;
     if (drawing.tool === 'select') { paintSelection(drawing.start, point); return; }
-    if (['line', 'rect', 'ellipse'].includes(drawing.tool)) { drawing.current = point; clearOverlay(); drawShape(els.overlay.getContext('2d'), drawing.tool, drawing.start, point, true); return; }
+    if (['line', 'rect', 'ellipse'].includes(drawing.tool)) { drawing.current = constrainedShapeEnd(drawing.start, point, drawing.tool, event.shiftKey); clearOverlay(); drawShape(els.overlay.getContext('2d'), drawing.tool, drawing.start, drawing.current, true); return; }
     const layer = activeLayer(); if (!layer) return;
     withSymmetry(layer.ctx, () => drawSegment(layer.ctx, drawing.current, point, drawing.tool)); drawing.current = point;
   }
@@ -354,17 +431,25 @@
     if (state.panDrag?.id === event.pointerId) { state.panDrag = null; els.viewport.style.cursor = state.tool === 'pan' ? 'grab' : 'crosshair'; return; }
     const drawing = state.drawing; if (!drawing || drawing.id !== event.pointerId) { state.pointers.delete(event.pointerId); return; }
     const point = pointFromEvent(event), layer = activeLayer();
-    if (['line', 'rect', 'ellipse'].includes(drawing.tool)) { clearOverlay(); drawShape(layer.ctx, drawing.tool, drawing.start, point, false); onContentChanged(layer); }
+    if (['line', 'rect', 'ellipse'].includes(drawing.tool)) { const end = constrainedShapeEnd(drawing.start, point, drawing.tool, event.shiftKey); clearOverlay(); drawShape(layer.ctx, drawing.tool, drawing.start, end, false); onContentChanged(layer); }
     else if (drawing.tool === 'select') { if (!state.selectedRect || state.selectedRect.w < 2 || state.selectedRect.h < 2) cancelSelection(); }
     else onContentChanged(layer);
     state.drawing = null; state.pointers.delete(event.pointerId);
+  }
+  function finishDrawingForGesture() {
+    const drawing = state.drawing; if (!drawing) return;
+    const layer = activeLayer();
+    if (['line', 'rect', 'ellipse'].includes(drawing.tool) && layer) {
+      clearOverlay(); drawShape(layer.ctx, drawing.tool, drawing.start, drawing.current || drawing.start, false); onContentChanged(layer);
+    } else if (drawing.tool !== 'select' && layer) onContentChanged(layer);
+    state.drawing = null;
   }
   els.viewport.addEventListener('pointerdown', event => {
     if (event.button === 2 || event.target.closest('button')) return; event.preventDefault();
     state.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     try { els.viewport.setPointerCapture(event.pointerId); } catch (_) {}
     if (state.pointers.size === 2) {
-      state.drawing = null; clearOverlay();
+      finishDrawingForGesture();
       const pts = [...state.pointers.values()]; state.gesture = { distance: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y), centerX: (pts[0].x + pts[1].x) / 2, centerY: (pts[0].y + pts[1].y) / 2, zoom: state.zoom, panX: state.panX, panY: state.panY };
       return;
     }
@@ -383,6 +468,66 @@
       if (!blob) return toastStatus('导出失败');
       const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `${(els.project.value || '墨屿作品').replace(/[\\/:*?"<>|]/g, '_')}.png`; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1500); toastStatus('PNG 已导出');
     }, 'image/png');
+  }
+  function exportProject() {
+    try {
+      if ((state.layers.length + state.frames.length) * W * H > 40_000_000) return toastStatus('工程像素总量超过导出上限，请减少图层或帧数');
+      saveFrameCurrent();
+      const project = {
+        format: 'moyu-artboard', version: 1, title: els.project.value || '未命名作品', width: W, height: H,
+        color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode,
+        symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers,
+        activeId: state.activeId, animLayerId: state.animLayerId, frameIndex: state.frameIndex,
+        layers: state.layers.map(layer => ({ id: layer.id, name: layer.name, opacity: layer.opacity, visible: layer.visible, image: layer.canvas.toDataURL('image/png') })),
+        frames: state.frames.map(frame => ({ src: frame.src })), exportedAt: new Date().toISOString(),
+      };
+      const blob = new Blob([JSON.stringify(project)], { type: 'application/json' });
+      if (blob.size > 80 * 1024 * 1024) return toastStatus('工程文件超过 80 MB，请减少图层或动画帧后再导出');
+      const url = URL.createObjectURL(blob), link = document.createElement('a');
+      link.href = url; link.download = `${(project.title || '墨屿作品').replace(/[\\/:*?"<>|]/g, '_')}.moyu`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 2500); toastStatus('可编辑工程已导出');
+    } catch (err) { console.warn('工程导出失败', err); toastStatus('工程导出失败，请先关闭部分图层或帧'); }
+  }
+  async function importProjectFile(file) {
+    if (!file) return;
+    if (file.size > 80 * 1024 * 1024) { toastStatus('工程文件超过 80 MB，无法在此浏览器打开'); return; }
+    try {
+      const project = JSON.parse(await file.text());
+      if (project.format !== 'moyu-artboard' || project.version !== 1) throw new Error('这不是受支持的墨屿工程文件');
+      const width = Number(project.width), height = Number(project.height);
+      if (!Number.isInteger(width) || !Number.isInteger(height) || width < 64 || height < 64 || width > 4096 || height > 4096) throw new Error('工程画布尺寸无效');
+      if (!Array.isArray(project.layers) || !project.layers.length || project.layers.length > 40) throw new Error('工程图层数量无效（最多支持 40 层）');
+      if (!Array.isArray(project.frames) || project.frames.length > 100) throw new Error('工程动画帧数量无效（最多支持 100 帧）');
+      if (width * height * (project.layers.length + project.frames.length) > 40_000_000) throw new Error('工程总像素量超过安全上限，请先减少图层、动画帧或画布尺寸');
+      if (!project.layers.every(layer => typeof layer.image === 'string' && layer.image.startsWith('data:image/'))) throw new Error('工程中有图层图像缺失');
+      if (!project.frames.every(frame => typeof frame.src === 'string' && frame.src.startsWith('data:image/'))) throw new Error('工程中有动画帧图像缺失');
+      if (!window.confirm('打开工程会替换当前画布内容。建议先导出当前工程备份。继续打开吗？')) return;
+      if (state.savePromise) await state.savePromise;
+      if (state.saveTimer) { clearTimeout(state.saveTimer); state.saveTimer = null; }
+      const layers = [];
+      for (const meta of project.layers) {
+        const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
+        await loadDataUrlToCanvas(meta.image, canvas, width, height);
+        layers.push({ id: String(meta.id || `layer-import-${Date.now()}-${layers.length}`), name: String(meta.name || `图层 ${layers.length + 1}`).slice(0, 24), canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: meta.visible !== false, opacity: Math.max(0, Math.min(1, Number(meta.opacity ?? 1))), undo: [], redo: [] });
+      }
+      const previousLayers = state.layers;
+      setBackingDimensions(width, height);
+      previousLayers.forEach(layer => layer.canvas.remove()); state.layers = layers;
+      state.activeId = layers.some(layer => layer.id === project.activeId) ? project.activeId : layers[layers.length - 1].id;
+      state.animLayerId = layers.some(layer => layer.id === project.animLayerId) ? project.animLayerId : null;
+      state.frames = project.frames.map(frame => ({ src: frame.src }));
+      state.frameIndex = Math.min(Math.max(0, Number(project.frameIndex) || 0), Math.max(0, state.frames.length - 1));
+      state.shapeStyle = ['stroke', 'fill', 'both'].includes(project.shapeStyle) ? project.shapeStyle : 'stroke'; $('shapeStyle').value = state.shapeStyle;
+      state.fillTolerance = Math.max(0, Math.min(100, Number(project.fillTolerance ?? 30))); $('fillTolerance').value = String(state.fillTolerance); $('fillToleranceValue').textContent = String(state.fillTolerance);
+      state.sampleAllLayers = Boolean(project.sampleAllLayers); $('sampleAllLayers').checked = state.sampleAllLayers;
+      state.symmetry = Boolean(project.symmetry); state.pixelMode = Boolean(project.pixelMode); state.brushPreset = ['soft', 'pencil', 'marker', 'pixel'].includes(project.brushPreset) ? project.brushPreset : 'soft';
+      setSymmetry(state.symmetry); setPixelMode(state.pixelMode); setColor(/^#[0-9a-f]{6}$/i.test(project.color || '') ? project.color : '#236d60');
+      state.size = Math.max(1, Math.min(500, Number(project.size) || 18)); els.size.value = String(state.size); els.sizeValue.textContent = `${state.size} px`;
+      state.opacity = Math.max(.05, Math.min(1, Number(project.opacity) || .85)); els.opacity.value = String(Math.round(state.opacity * 100)); els.opacityValue.textContent = `${Math.round(state.opacity * 100)}%`;
+      els.project.value = String(project.title || '未命名作品').slice(0, 40);
+      if (state.animLayerId && state.frames[state.frameIndex]) await loadDataUrlToCanvas(state.frames[state.frameIndex].src, findLayer(state.animLayerId).canvas);
+      cancelSelection(); renderLayers(); renderLayerList(); updateHistoryButtons(); renderFrames(); renderOnion(); updateToolStatus(); els.hint.classList.add('hidden');
+      state.dirty = false; scheduleSave(); toastStatus('工程已打开，正在保存到本机');
+    } catch (err) { console.warn('工程导入失败', err); toastStatus(err.message || '工程文件无法打开'); }
   }
   function toastStatus(message) { els.cursor.textContent = message; setTimeout(() => { els.cursor.textContent = '准备创作'; }, 2200); }
   function importImage(file) {
@@ -435,6 +580,7 @@
     finally { state.frameBusy = false; }
   }
   async function addFrame(duplicate = false) {
+    if ((state.layers.length + Math.max(1, state.frames.length) + 1) * W * H > 40_000_000) { toastStatus('当前分辨率下动画帧数量已达内存保护上限'); return; }
     await startTimeline(); const layer = findLayer(state.animLayerId); if (!layer) return;
     state.frames[state.frameIndex].src = layer.canvas.toDataURL('image/png');
     const src = duplicate ? state.frames[state.frameIndex].src : blankCanvasDataUrl();
@@ -460,27 +606,39 @@
   function saveFrameCurrent() { const layer = findLayer(state.animLayerId); if (layer && state.frames[state.frameIndex]) state.frames[state.frameIndex].src = layer.canvas.toDataURL('image/png'); }
 
   document.querySelectorAll('[data-tool]').forEach(button => button.addEventListener('click', () => setTool(button.dataset.tool)));
-  els.colorPicker.addEventListener('input', () => setColor(els.colorPicker.value));
-  els.hex.addEventListener('change', () => setColor(`#${els.hex.value.trim().replace(/^#/, '')}`));
-  $('addSwatch').addEventListener('click', () => { if (!paletteColors.includes(state.color)) { paletteColors.unshift(state.color); paletteColors.pop(); renderPalette(); } });
-  $('swapColors').addEventListener('click', () => setColor(state.color === '#ffffff' ? '#236d60' : '#ffffff'));
-  els.size.addEventListener('input', () => { state.size = Number(els.size.value); els.sizeValue.textContent = `${state.size} px`; updateToolStatus(); });
-  els.opacity.addEventListener('input', () => { state.opacity = Number(els.opacity.value) / 100; els.opacityValue.textContent = `${els.opacity.value}%`; });
+  els.colorPicker.addEventListener('input', () => { setColor(els.colorPicker.value); scheduleSave(); });
+  els.hex.addEventListener('change', () => { setColor(`#${els.hex.value.trim().replace(/^#/, '')}`); scheduleSave(); });
+  $('addSwatch').addEventListener('click', () => { if (!paletteColors.includes(state.color)) { paletteColors.unshift(state.color); paletteColors.pop(); renderPalette(); scheduleSave(); } });
+  $('swapColors').addEventListener('click', () => { setColor(state.color === '#ffffff' ? '#236d60' : '#ffffff'); scheduleSave(); });
+  els.size.addEventListener('input', () => { state.size = Number(els.size.value); els.sizeValue.textContent = `${state.size} px`; updateToolStatus(); scheduleSave(); });
+  els.opacity.addEventListener('input', () => { state.opacity = Number(els.opacity.value) / 100; els.opacityValue.textContent = `${els.opacity.value}%`; scheduleSave(); });
   $('brushPresetBtn').addEventListener('click', () => { els.presets.hidden = !els.presets.hidden; });
-  els.presets.querySelectorAll('button').forEach(button => button.addEventListener('click', () => { state.brushPreset = button.dataset.preset; setPixelMode(button.dataset.preset === 'pixel'); els.presets.hidden = true; updateToolStatus(); }));
+  els.presets.querySelectorAll('button').forEach(button => button.addEventListener('click', () => { state.brushPreset = button.dataset.preset; setPixelMode(button.dataset.preset === 'pixel'); els.presets.hidden = true; updateToolStatus(); scheduleSave(); }));
+  $('shapeStyle').addEventListener('change', event => { state.shapeStyle = event.target.value; scheduleSave(); });
+  $('fillTolerance').addEventListener('input', event => { state.fillTolerance = Number(event.target.value); $('fillToleranceValue').textContent = String(state.fillTolerance); scheduleSave(); });
+  $('sampleAllLayers').addEventListener('change', event => { state.sampleAllLayers = event.target.checked; scheduleSave(); });
   $('addLayer').addEventListener('click', () => addLayer()); $('deleteLayer').addEventListener('click', deleteLayer); $('duplicateLayer').addEventListener('click', duplicateLayer);
   els.layerOpacity.addEventListener('input', () => { const layer = activeLayer(); if (!layer) return; layer.opacity = Number(els.layerOpacity.value) / 100; els.layerOpacityValue.textContent = `${els.layerOpacity.value}%`; renderLayers(); scheduleSave(); });
-  $('symmetryBtn').addEventListener('click', () => setSymmetry(!state.symmetry)); $('pixelBtn').addEventListener('click', () => setPixelMode(!state.pixelMode));
+  $('symmetryBtn').addEventListener('click', () => { setSymmetry(!state.symmetry); scheduleSave(); }); $('pixelBtn').addEventListener('click', () => { setPixelMode(!state.pixelMode); scheduleSave(); });
   els.undo.addEventListener('click', undo); els.redo.addEventListener('click', redo);
   $('zoomIn').addEventListener('click', () => setZoom(state.zoom * 1.2)); $('zoomOut').addEventListener('click', () => setZoom(state.zoom / 1.2));
   $('floatZoomIn').addEventListener('click', () => setZoom(state.zoom * 1.2)); $('floatZoomOut').addEventListener('click', () => setZoom(state.zoom / 1.2));
   $('fitBtn').addEventListener('click', () => { fitToScreen.resetView = true; fitToScreen(); });
+  $('canvasSizeBtn').addEventListener('click', openCanvasSizeDialog); $('canvasSizeFromInspector').addEventListener('click', openCanvasSizeDialog);
+  $('canvasPreset').addEventListener('change', event => { if (event.target.value !== 'custom') { const [width, height] = event.target.value.split('x'); $('canvasWidth').value = width; $('canvasHeight').value = height; } });
+  $('canvasWidth').addEventListener('input', () => { $('canvasPreset').value = 'custom'; }); $('canvasHeight').addEventListener('input', () => { $('canvasPreset').value = 'custom'; });
+  $('applyCanvasSize').addEventListener('click', () => applyCanvasDimensions(Number($('canvasWidth').value), Number($('canvasHeight').value), $('preserveArtwork').checked));
   $('saveBtn').addEventListener('click', () => saveDraft(false)); $('exportBtn').addEventListener('click', exportPng);
   $('importBtn').addEventListener('click', () => $('imageInput').click()); $('imageInput').addEventListener('change', event => { importImage(event.target.files?.[0]); event.target.value = ''; });
+  $('openProjectBtn').addEventListener('click', () => $('projectInput').click()); $('exportProjectBtn').addEventListener('click', exportProject);
+  $('projectInput').addEventListener('change', event => { importProjectFile(event.target.files?.[0]); event.target.value = ''; });
   $('clearSelectionBtn').addEventListener('click', cancelSelection);
   $('deleteSelectionBtn').addEventListener('click', clearSelectedPixels);
   $('helpBtn').addEventListener('click', () => els.dialog.showModal()); els.dialog.querySelectorAll('[data-close-dialog]').forEach(button => button.addEventListener('click', () => els.dialog.close()));
   els.dialog.addEventListener('click', event => { if (event.target === els.dialog) els.dialog.close(); });
+  const canvasSizeDialog = $('canvasSizeDialog');
+  canvasSizeDialog.querySelectorAll('[data-close-dialog]').forEach(button => button.addEventListener('click', () => canvasSizeDialog.close()));
+  canvasSizeDialog.addEventListener('click', event => { if (event.target === canvasSizeDialog) canvasSizeDialog.close(); });
   $('inspectorToggle').addEventListener('click', () => els.inspector.classList.toggle('open'));
   $('closeInspector').addEventListener('click', () => els.inspector.classList.remove('open'));
   els.layerList.addEventListener('change', () => scheduleSave());
