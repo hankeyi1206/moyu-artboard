@@ -29,6 +29,7 @@
   let nextLayerId = 1, nextGroupId = 1;
   const paletteColors = ['#236d60','#1d3f3a','#71917d','#a8b999','#d6a679','#e28c71','#d96e62','#f0c96c','#f5e6c8','#d5e5df','#8eb2c7','#647fa0','#404d5c','#d8cbd0','#9b786d','#f8f8f2'];
   const BLEND_MODES = ['source-over','multiply','screen','overlay','darken','lighten','color-dodge','color-burn','hard-light','soft-light','difference','exclusion'];
+  const PSD_BLEND_TO_APP = { normal: 'source-over', multiply: 'multiply', screen: 'screen', overlay: 'overlay', darken: 'darken', lighten: 'lighten', 'color dodge': 'color-dodge', 'color burn': 'color-burn', 'hard light': 'hard-light', 'soft light': 'soft-light', difference: 'difference', exclusion: 'exclusion' };
   const defaultAdjustments = () => ({ brightness: 100, contrast: 100, saturation: 100, hue: 0, blur: 0 });
   function normalizeAdjustments(value = {}) {
     value = value && typeof value === 'object' ? value : {};
@@ -1051,6 +1052,135 @@
       link.href = url; link.download = `${(project.title || '墨屿作品').replace(/[\\/:*?"<>|]/g, '_')}.moyu`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 2500); toastStatus('可编辑工程已导出');
     } catch (err) { console.warn('工程导出失败', err); toastStatus('工程导出失败，请先关闭部分图层或帧'); }
   }
+  function psdName() { return (els.project.value || '墨屿作品').replace(/[\\/:*?"<>|]/g, '_'); }
+  function exportPsdFallback(reason) {
+    try {
+      compositeCanvas().toBlob(blob => {
+        if (!blob) { toastStatus(`PSD 无法写入：${reason}。请先用“导出 PNG”保存合成图。`, 9000); return; }
+        const url = URL.createObjectURL(blob), link = document.createElement('a');
+        link.href = url; link.download = `${psdName()}-合成备份.png`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 3000);
+        toastStatus(`PSD 无法写入：${reason}。已导出合成 PNG 作为完整画面备份。`, 9000);
+      }, 'image/png');
+    } catch (err) { console.warn('PSD 合成备份失败', err); toastStatus('PSD 与合成 PNG 均未能导出；请减小画布或关闭部分图层。', 9000); }
+  }
+  function rasterizeLayerForPsd(layer) {
+    const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (canvasFilterSupported) { ctx.filter = layerFilter(layer.adjustments); ctx.drawImage(layer.canvas, 0, 0); ctx.filter = 'none'; }
+    else ctx.drawImage(softwareFilter(layer.canvas, layer.adjustments), 0, 0);
+    return canvas;
+  }
+  function exportPsd() {
+    const animated = state.frames.length > 1;
+    const adjusted = state.layers.some(layer => {
+      const a = normalizeAdjustments(layer.adjustments);
+      return a.brightness !== 100 || a.contrast !== 100 || a.saturation !== 100 || a.hue !== 0 || a.blur !== 0;
+    });
+    const needsComposite = animated || adjusted;
+    if ((state.layers.length + (needsComposite ? 1 : 0)) * W * H > 40_000_000) return exportPsdFallback('图层总像素超过安全上限');
+    try {
+      saveFrameCurrent();
+      const layerNode = layer => ({
+        name: layer.name || '图层', canvas: rasterizeLayerForPsd(layer), left: 0, top: 0,
+        opacity: layer.opacity, hidden: !layer.visible, blendMode: layer.blendMode === 'source-over' ? 'normal' : layer.blendMode.replaceAll('-', ' '),
+      });
+      const children = layerUnits().slice().reverse().map(unit => unit.type === 'layer'
+        ? layerNode(unit.layer)
+        : { name: unit.group.name || '图层组', children: [...unit.layers].reverse().map(layerNode), hidden: !unit.group.visible, opened: !unit.group.collapsed, blendMode: 'pass through', opacity: 1 });
+      const composite = compositeCanvas();
+      if (needsComposite) children.unshift({ name: '合成预览 · 外观备份（默认隐藏）', canvas: composite, left: 0, top: 0, hidden: true, opacity: 1, blendMode: 'normal' });
+      const psd = { width: W, height: H, bitsPerChannel: 8, colorMode: 3, children, canvas: composite };
+      const buffer = window.agPsd.writePsd(psd, { noBackground: true });
+      const blob = new Blob([buffer], { type: 'application/octet-stream' }), url = URL.createObjectURL(blob), link = document.createElement('a');
+      link.href = url; link.download = `${psdName()}.psd`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+      const notes = [];
+      if (animated) notes.push('PSD 不保存动画帧，仅导出当前帧');
+      if (adjusted) notes.push('非破坏性调整已栅格化');
+      if (needsComposite) notes.push('已附隐藏的合成预览备份层');
+      toastStatus(notes.length ? `PSD 已导出；${notes.join('；')}。` : 'PSD 已导出：普通像素图层、图层组和基础混合模式已保留。', 8500);
+    } catch (err) { console.warn('PSD 导出失败', err); exportPsdFallback(err?.message || '当前文档包含无法写入的内容'); }
+  }
+  function inspectPsdCompatibility(nodes, width, height, colorMode, bitsPerChannel) {
+    const issues = [], supportedBlendModes = new Set(Object.keys(PSD_BLEND_TO_APP)); let leafCount = 0;
+    if (colorMode !== 3) issues.push('非 RGB 色彩模式');
+    if (bitsPerChannel !== 8) issues.push('非 8 位色深');
+    const inspect = (items, depth = 0) => {
+      for (const node of items || []) {
+        if (Array.isArray(node.children)) {
+          if (depth > 0) issues.push('嵌套图层组');
+          if ((node.blendMode || 'pass through') !== 'pass through' || Number(node.opacity ?? 1) !== 1) issues.push('带混合或透明度的复杂图层组');
+          if (['mask', 'userMask', 'vectorMask', 'filterMask', 'realMask', 'effects', 'filterEffectsMasks', 'adjustment'].some(key => key in node)) issues.push('图层组蒙版或效果');
+          inspect(node.children, depth + 1);
+          continue;
+        }
+        leafCount++;
+        if (['text', 'vectorFill', 'vectorStroke', 'vectorMask', 'placedLayer', 'adjustment', 'mask', 'userMask', 'filterMask', 'realMask', 'effects', 'filterEffectsMasks'].some(key => key in node)) issues.push('文字、矢量、智能对象、蒙版或图层效果');
+        if (node.clipping) issues.push('剪贴图层');
+        if (!supportedBlendModes.has(node.blendMode || 'normal')) issues.push(`不支持的混合模式：${node.blendMode}`);
+      }
+    };
+    inspect(nodes);
+    if (!leafCount) issues.push('没有普通像素图层');
+    if (leafCount > 40) issues.push('图层超过 40 层');
+    if (width * height * (leafCount + 1) > 40_000_000) issues.push('图层像素超过设备安全上限');
+    return [...new Set(issues)];
+  }
+  async function importPsd(file) {
+    if (!file) return;
+    if (file.size > 100 * 1024 * 1024) { toastStatus('PSD 文件超过 100 MB，无法在本机安全导入'); return; }
+    if (!window.confirm('导入 PSD 会替换当前画布。普通 RGB 像素图层可分层导入；文字、矢量、蒙版或复杂混合效果会以合成画面导入。继续吗？')) return;
+    try {
+      if (!window.agPsd?.readPsd) throw new Error('PSD 组件未能加载；请联网打开一次页面后再试');
+      const buffer = await file.arrayBuffer(), memoryLimit = 256 * 1024 * 1024;
+      let psd = window.agPsd.readPsd(buffer, { skipLayerImageData: true, totalMemoryLimit: memoryLimit });
+      const width = Number(psd.width), height = Number(psd.height);
+      if (!Number.isInteger(width) || !Number.isInteger(height) || width < 64 || height < 64 || width > 4096 || height > 4096) throw new Error('PSD 尺寸须在 64–4096 像素之间');
+      let issues = inspectPsdCompatibility(psd.children, width, height, psd.colorMode, psd.bitsPerChannel);
+      if (state.savePromise) await state.savePromise;
+      if (!issues.length) {
+        try { psd = window.agPsd.readPsd(buffer, { totalMemoryLimit: memoryLimit }); }
+        catch (err) { issues = ['分层图像超过本机内存预算']; console.warn('PSD 分层读取回退为合成图', err); }
+      }
+      if (issues.length && !psd.canvas) {
+        try { psd = window.agPsd.readPsd(buffer, { totalMemoryLimit: memoryLimit }); }
+        catch (err) { throw new Error('该 PSD 缺少可读取的合成预览，或文件过大；请先在原绘图软件中另存为带合成预览的 RGB PSD'); }
+      }
+      if (issues.length && !psd.canvas) throw new Error('PSD 不含可用合成预览，无法安全导入');
+      const groups = [], layers = [], createLayer = (name, id, groupId, meta, sourceCanvas = null) => {
+        const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height; canvas.className = 'layer-canvas'; canvas.setAttribute('aria-hidden', 'true');
+        if (sourceCanvas) canvas.getContext('2d', { willReadFrequently: true }).drawImage(sourceCanvas, Number(meta?.left) || 0, Number(meta?.top) || 0);
+        return { id, name: String(name || `图层 ${layers.length + 1}`).slice(0, 80), groupId, canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: meta?.hidden !== true, opacity: Math.max(0, Math.min(1, Number(meta?.opacity ?? 1))), blendMode: PSD_BLEND_TO_APP[meta?.blendMode || 'normal'] || 'source-over', adjustments: defaultAdjustments(), undo: [], redo: [] };
+      };
+      if (issues.length) layers.push(createLayer('PSD 合成预览（已展平）', `psd-flat-${Date.now()}`, null, {}, psd.canvas));
+      else {
+        let groupIndex = 0, layerIndex = 0;
+        const readNodes = async (nodes, depth = 0, parentGroup = null) => {
+          for (const node of [...(nodes || [])].reverse()) {
+            if (Array.isArray(node.children)) {
+              const id = `psd-group-${Date.now()}-${++groupIndex}`;
+              groups.push({ id, name: String(node.name || 'PSD 图层组').slice(0, 24), visible: node.hidden !== true, collapsed: node.opened === false });
+              await readNodes(node.children, depth + 1, id); continue;
+            }
+            const layer = createLayer(node.name, `psd-layer-${Date.now()}-${++layerIndex}`, parentGroup, node, node.canvas || null);
+            layers.push(layer);
+          }
+        };
+        await readNodes(psd.children);
+        if (!layers.length) layers.push(createLayer('空白图层', `psd-layer-${Date.now()}-empty`, null, {}));
+      }
+      if (state.saveTimer) { clearTimeout(state.saveTimer); state.saveTimer = null; }
+      if (state.savePromise) await state.savePromise;
+      if (state.playing) stopPlayback();
+      const previousLayers = state.layers;
+      setBackingDimensions(width, height); previousLayers.forEach(layer => layer.canvas.remove());
+      state.layers = layers; state.groups = groups; clearHistory(); state.activeId = layers[layers.length - 1].id;
+      state.frames = []; state.frameIndex = 0; state.animLayerId = null; $('fpsSelect').value = '4';
+      els.project.value = String(file.name.replace(/\.psd$/i, '') || 'PSD 导入').slice(0, 40);
+      cancelSelection(); renderLayers(); renderLayerList(); updateHistoryButtons(); renderFrames(); renderOnion(); updateToolStatus();
+      els.hint.classList.add('hidden'); fitToScreen.resetView = true; fitToScreen(); state.dirty = false; scheduleSave();
+      toastStatus(issues.length ? `PSD 已按合成预览展平导入：${issues.join('、')}；源图层结构不可编辑。` : `PSD 图层已导入：${layers.length} 层、${groups.length} 组。`, issues.length ? 10000 : 5000);
+    } catch (err) { console.warn('PSD 导入失败', err); toastStatus(err.message || 'PSD 文件无法打开', 9000); }
+  }
   async function importProjectFile(file) {
     if (!file) return;
     if (file.size > 80 * 1024 * 1024) { toastStatus('工程文件超过 80 MB，无法在此浏览器打开'); return; }
@@ -1099,9 +1229,9 @@
     } catch (err) { console.warn('工程导入失败', err); toastStatus(err.message || '工程文件无法打开'); }
   }
   let toastTimer;
-  function toastStatus(message) {
+  function toastStatus(message, duration = 3000) {
     els.cursor.textContent = message; const toast = $('statusToast'); toast.textContent = message; toast.hidden = false;
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => { els.cursor.textContent = '准备创作'; toast.hidden = true; }, 3000);
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { els.cursor.textContent = '准备创作'; toast.hidden = true; }, duration);
   }
   function importImage(file) {
     if (!file || !file.type.startsWith('image/')) return;
@@ -1217,6 +1347,8 @@
   $('importBtn').addEventListener('click', () => $('imageInput').click()); $('imageInput').addEventListener('change', event => { importImage(event.target.files?.[0]); event.target.value = ''; });
   $('openProjectBtn').addEventListener('click', () => $('projectInput').click()); $('exportProjectBtn').addEventListener('click', exportProject);
   $('projectInput').addEventListener('change', event => { importProjectFile(event.target.files?.[0]); event.target.value = ''; });
+  $('importPsdBtn').addEventListener('click', () => $('psdInput').click()); $('exportPsdBtn').addEventListener('click', exportPsd);
+  $('psdInput').addEventListener('change', event => { importPsd(event.target.files?.[0]); event.target.value = ''; });
   $('clearSelectionBtn').addEventListener('click', cancelSelection);
   $('finishPolygonBtn').addEventListener('click', finishPolygonSelection);
   $('rotateSelectionBtn').addEventListener('click', rotateSelection);

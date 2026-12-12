@@ -15,6 +15,7 @@
 - 直线、矩形和椭圆可描边、填充或填充加描边；Shift 可约束正方形/圆形和 45° 直线
 - 油漆桶可调颜色容差，并可从所有可见图层取样
 - `.moyu` 可编辑工程文件导入/导出，可带图层和动画帧转移到其他设备
+- PSD 离线分层导入/导出：支持 8 位 RGB 普通像素层、单层级组、可见性、不透明度和基础混合模式；复杂 PSD 在具备合成预览时会明确提示并展平导入。动画仅导出当前帧，非破坏性调整会栅格化，并在 PSD 中附隐藏的合成备份层；PSD 写入失败时自动导出 PNG 合成备份。暂不支持 PSB、嵌套组、文字/矢量/智能对象、图层蒙版和剪贴效果
 - 矩形选区与自由/多边形套索；选区可移动、缩放、顺时针旋转 90°及删除，路径套索只作用于选中的像素区域
 - 图层支持正常、正片叠底、滤色、叠加、变暗/变亮、强光/柔光、差值等混合模式
 - 图层非破坏性调整：亮度、对比度、饱和度、色相和轻度模糊；调整会保存在本机草稿与 `.moyu` 工程中，并反映在 PNG/GIF 导出
@@ -27,6 +28,6 @@
 
 可用任意静态 HTTP 服务器预览 `site/`。推送到 `main` 后，GitHub Actions 只将 `site/` 发布到 GitHub Pages。此项目不需要付费主机。
 
-回归测试需要 Python、Pillow、Playwright 和本机 Chromium。在仓库根目录运行 `python3 -m http.server 4198 --directory site`，另开终端依次运行 `python3 tests/regression.py`、`python3 tests/export_edge_cases.py`、`python3 tests/touch_and_transparency.py`、`python3 tests/layers_and_input.py` 和 `python3 tests/liquify.py`。这些工具仅用于开发测试，不是画板运行时依赖。
+回归测试需要 Python、Pillow、Playwright 和本机 Chromium。在仓库根目录运行 `python3 -m http.server 4198 --directory site`，另开终端依次运行 `python3 tests/regression.py`、`python3 tests/export_edge_cases.py`、`python3 tests/touch_and_transparency.py`、`python3 tests/layers_and_input.py`、`python3 tests/liquify.py` 和 `python3 tests/psd_roundtrip.py`。这些工具仅用于开发测试，不是画板运行时依赖。
 
-本地草稿仅存在于当前浏览器/设备；清除浏览器网站数据会移除草稿，建议定期导出 `.moyu` 备份。仍可导入旧版 `.moyu` v1 工程；包含图层组的新工程以 v2 导出。油漆桶在超过 500 万像素的画布上暂不可用；GIF 导出限制为最多 600 万帧像素（画布宽 × 高 × 帧数）。高分辨率、多图层和长帧动画受浏览器内存保护上限约束。该项目是原创的轻量网页画板，不是画世界 Pro 的完整复刻；当前支持基础位移式液化笔刷，PSD/PSB、完整专业笔刷引擎、多种液化模式和笔刷素材库等仍未实现。自动化桌面与 375px 窄屏测试已覆盖本版本；尚未在实体 iPhone Safari 上实机验证。
+本地草稿仅存在于当前浏览器/设备；清除浏览器网站数据会移除草稿，建议定期导出 `.moyu` 备份。仍可导入旧版 `.moyu` v1 工程；包含图层组的新工程以 v2 导出。油漆桶在超过 500 万像素的画布上暂不可用；GIF 导出限制为最多 600 万帧像素（画布宽 × 高 × 帧数）。高分辨率、多图层和长帧动画受浏览器内存保护上限约束。该项目是原创的轻量网页画板，不是画世界 Pro 的完整复刻；液化目前是基础位移模式，完整专业笔刷引擎、多种液化模式和笔刷素材库等仍未实现。PSD 浏览器端解析与写入使用本地打包的 [ag-psd 34.2.6](https://github.com/Agamnentzar/ag-psd)，MIT 许可证随附于 `site/vendor/ag-psd-LICENSE.txt`；库中注明的 pdf.js 许可片段适用 Apache-2.0，全文随附于 `site/vendor/APACHE-2.0.txt`。无运行时 CDN、API 或付费服务。自动化桌面与 375px 窄屏测试已覆盖本版本；尚未在实体 iPhone Safari 上实机验证。
