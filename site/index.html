@@ -57,17 +57,17 @@
       <section class="canvas-zone" aria-label="绘画画布">
         <div class="canvas-header">
           <div class="canvas-caption"><span class="canvas-status"></span><strong>画布</strong><span class="canvas-dimensions" id="dimensionLabel">1200 × 900 px</span></div>
-          <div class="canvas-actions"><button class="text-button" id="fitBtn">适合屏幕</button><button class="text-button" id="clearSelectionBtn" hidden>取消选区</button><button class="text-button" id="importBtn">＋ 导入图片</button><input type="file" id="imageInput" accept="image/*" hidden></div>
+          <div class="canvas-actions"><button class="text-button" id="fitBtn">适合屏幕</button><button class="text-button" id="deleteSelectionBtn" hidden>删除选区</button><button class="text-button" id="clearSelectionBtn" hidden>取消选区</button><button class="text-button" id="importBtn">＋ 导入图片</button><input type="file" id="imageInput" accept="image/*" hidden></div>
         </div>
         <div class="viewport" id="viewport" aria-label="绘画区域，支持触摸绘制与双指缩放">
           <div class="artboard" id="artboard">
             <div class="paper-grid"></div>
             <canvas id="onionCanvas" class="onion-canvas" width="1200" height="900" aria-hidden="true"></canvas>
             <canvas id="overlayCanvas" class="overlay-canvas" width="1200" height="900" aria-hidden="true"></canvas>
+            <div class="symmetry-guide" id="symmetryGuide" aria-hidden="true"></div>
           </div>
           <div class="viewport-hint" id="viewportHint"><span class="hint-spark">✦</span>从一笔开始，让灵感落在纸上</div>
           <div class="floating-zoom"><button id="floatZoomOut" aria-label="缩小">−</button><span id="floatZoom">100%</span><button id="floatZoomIn" aria-label="放大">+</button></div>
-          <div class="symmetry-guide" id="symmetryGuide" aria-hidden="true"></div>
         </div>
         <div class="statusbar"><span id="toolStatus">柔边画笔 · 18 px</span><span class="status-shortcuts">B 画笔　E 橡皮　F 填充　⌘Z 撤销</span><span id="cursorPosition">准备创作</span></div>
       </section>

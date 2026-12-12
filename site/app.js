@@ -28,7 +28,7 @@
   function makeLayer(name) {
     const canvas = document.createElement('canvas');
     canvas.width = W; canvas.height = H; canvas.className = 'layer-canvas'; canvas.setAttribute('aria-hidden', 'true');
-    const layer = { id: `layer-${nextLayerId++}`, name, canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: true, opacity: 1, undo: [], redo: [] };
+    const layer = { id: `layer-${Date.now()}-${nextLayerId++}`, name, canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: true, opacity: 1, undo: [], redo: [] };
     return layer;
   }
   const activeLayer = () => state.layers.find(layer => layer.id === state.activeId) || state.layers[state.layers.length - 1];
@@ -147,6 +147,7 @@
   function deleteLayer() {
     if (state.layers.length <= 1) { toastStatus('至少保留一个图层'); return; }
     const layer = activeLayer(); if (!layer) return;
+    if (layer.id === state.animLayerId && state.frames.length) { toastStatus('动画图层正在使用，不能删除'); return; }
     state.layers = state.layers.filter(item => item !== layer); layer.canvas.remove();
     state.activeId = state.layers[state.layers.length - 1].id; renderLayers(); renderLayerList(); updateHistoryButtons(); onContentChanged(activeLayer());
   }
@@ -264,7 +265,8 @@
     ctx.globalCompositeOperation = tool === 'eraser' ? 'destination-out' : 'source-over';
     ctx.strokeStyle = state.color; ctx.fillStyle = state.color; ctx.lineWidth = width; ctx.lineCap = pixel ? 'square' : 'round'; ctx.lineJoin = pixel ? 'bevel' : 'round';
     if (state.brushPreset === 'soft' && !pixel && tool !== 'eraser') { ctx.shadowColor = state.color; ctx.shadowBlur = Math.min(width * .14, 14); }
-    if (a.x === b.x && a.y === b.y) { ctx.beginPath(); ctx.arc(a.x, a.y, Math.max(.5, width / 2), 0, Math.PI * 2); ctx.fill(); }
+    if (a.x === b.x && a.y === b.y && pixel) { ctx.fillRect(a.x - width / 2, a.y - width / 2, width, width); }
+    else if (a.x === b.x && a.y === b.y) { ctx.beginPath(); ctx.arc(a.x, a.y, Math.max(.5, width / 2), 0, Math.PI * 2); ctx.fill(); }
     else { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
     ctx.restore();
   }
@@ -289,9 +291,9 @@
     const ctx = els.overlay.getContext('2d'); clearOverlay();
     const x = Math.min(start.x, end.x), y = Math.min(start.y, end.y), w = Math.abs(end.x - start.x), h = Math.abs(end.y - start.y);
     ctx.fillStyle = 'rgba(62,125,103,.08)'; ctx.fillRect(x, y, w, h); ctx.strokeStyle = '#478d72'; ctx.lineWidth = 2; ctx.setLineDash([8, 5]); ctx.strokeRect(x, y, w, h); ctx.setLineDash([]);
-    state.selectedRect = { x, y, w, h }; $('clearSelectionBtn').hidden = false;
+    state.selectedRect = { x, y, w, h }; $('clearSelectionBtn').hidden = false; $('deleteSelectionBtn').hidden = false;
   }
-  function cancelSelection() { state.selectedRect = null; clearOverlay(); $('clearSelectionBtn').hidden = true; }
+  function cancelSelection() { state.selectedRect = null; clearOverlay(); $('clearSelectionBtn').hidden = true; $('deleteSelectionBtn').hidden = true; }
   function floodFill(x, y) {
     const layer = activeLayer(); if (!layer) return;
     const ix = Math.floor(x), iy = Math.floor(y); if (ix < 0 || iy < 0 || ix >= W || iy >= H) return;
@@ -358,7 +360,7 @@
     state.drawing = null; state.pointers.delete(event.pointerId);
   }
   els.viewport.addEventListener('pointerdown', event => {
-    if (event.button === 2) return; event.preventDefault();
+    if (event.button === 2 || event.target.closest('button')) return; event.preventDefault();
     state.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     try { els.viewport.setPointerCapture(event.pointerId); } catch (_) {}
     if (state.pointers.size === 2) {
@@ -428,7 +430,7 @@
     }
     const layer = findLayer(state.animLayerId); if (!layer) { toastStatus('帧动画图层已不存在'); return; }
     state.frameBusy = true; state.frameIndex = index;
-    try { await loadDataUrlToCanvas(state.frames[index].src, layer.canvas); setActive(layer.id); renderFrames(); renderOnion(); updateHistoryButtons(); }
+    try { await loadDataUrlToCanvas(state.frames[index].src, layer.canvas); layer.undo.length = 0; layer.redo.length = 0; setActive(layer.id); renderFrames(); renderOnion(); updateHistoryButtons(); }
     catch (err) { console.warn('切换动画帧失败', err); }
     finally { state.frameBusy = false; }
   }
@@ -476,6 +478,7 @@
   $('saveBtn').addEventListener('click', () => saveDraft(false)); $('exportBtn').addEventListener('click', exportPng);
   $('importBtn').addEventListener('click', () => $('imageInput').click()); $('imageInput').addEventListener('change', event => { importImage(event.target.files?.[0]); event.target.value = ''; });
   $('clearSelectionBtn').addEventListener('click', cancelSelection);
+  $('deleteSelectionBtn').addEventListener('click', clearSelectedPixels);
   $('helpBtn').addEventListener('click', () => els.dialog.showModal()); els.dialog.querySelectorAll('[data-close-dialog]').forEach(button => button.addEventListener('click', () => els.dialog.close()));
   els.dialog.addEventListener('click', event => { if (event.target === els.dialog) els.dialog.close(); });
   $('inspectorToggle').addEventListener('click', () => els.inspector.classList.toggle('open'));
