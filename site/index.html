@@ -57,17 +57,19 @@
       <section class="canvas-zone" aria-label="绘画画布">
         <div class="canvas-header">
           <div class="canvas-caption"><span class="canvas-status"></span><strong>画布</strong><span class="canvas-dimensions" id="dimensionLabel">1200 × 900 px</span></div>
-          <div class="canvas-actions"><button class="text-button" id="canvasSizeBtn">画布尺寸</button><button class="text-button" id="fitBtn">适合屏幕</button><button class="text-button" id="deleteSelectionBtn" hidden>删除选区</button><button class="text-button" id="clearSelectionBtn" hidden>取消选区</button><button class="text-button" id="importBtn">＋ 导入图片</button><input type="file" id="imageInput" accept="image/*" hidden></div>
+          <div class="canvas-actions"><button class="text-button" id="canvasSizeBtn">画布尺寸</button><button class="text-button" id="fitBtn">适合屏幕</button><button class="text-button" id="rotateSelectionBtn" title="顺时针旋转 90°" hidden>旋转 90°</button><button class="text-button" id="deleteSelectionBtn" hidden>删除选区</button><button class="text-button" id="clearSelectionBtn" hidden>取消选区</button><button class="text-button" id="importBtn">＋ 导入图片</button><input type="file" id="imageInput" accept="image/*" hidden></div>
         </div>
         <div class="viewport" id="viewport" aria-label="绘画区域，支持触摸绘制与双指缩放">
           <div class="artboard" id="artboard">
             <div class="paper-grid"></div>
+            <div class="layer-stack" id="layerStack" aria-hidden="true"></div>
             <canvas id="onionCanvas" class="onion-canvas" width="1200" height="900" aria-hidden="true"></canvas>
             <canvas id="overlayCanvas" class="overlay-canvas" width="1200" height="900" aria-hidden="true"></canvas>
             <div class="symmetry-guide" id="symmetryGuide" aria-hidden="true"></div>
           </div>
           <div class="viewport-hint" id="viewportHint"><span class="hint-spark">✦</span>从一笔开始，让灵感落在纸上</div>
           <div class="floating-zoom"><button id="floatZoomOut" aria-label="缩小">−</button><span id="floatZoom">100%</span><button id="floatZoomIn" aria-label="放大">+</button></div>
+          <div class="status-toast" id="statusToast" role="status" aria-live="polite" hidden></div>
         </div>
         <div class="statusbar"><span id="toolStatus">柔边画笔 · 18 px</span><span class="status-shortcuts">B 画笔　E 橡皮　F 填充　⌘Z 撤销</span><span id="cursorPosition">准备创作</span></div>
       </section>
@@ -95,21 +97,34 @@
         <section class="panel-section layer-section">
           <div class="section-heading"><div class="layer-title"><h2>图层</h2><span class="layer-count" id="layerCount">1</span></div><button class="add-layer" id="addLayer" title="新建图层">＋</button></div>
           <div class="layer-controls"><label>当前图层不透明度 <span id="layerOpacityValue">100%</span></label><input type="range" id="layerOpacitySlider" min="0" max="100" value="100"></div>
+          <label class="select-label blend-label"><span>混合模式</span><select id="layerBlendMode" aria-label="当前图层混合模式"><option value="source-over">正常</option><option value="multiply">正片叠底</option><option value="screen">滤色</option><option value="overlay">叠加</option><option value="darken">变暗</option><option value="lighten">变亮</option><option value="color-dodge">颜色减淡</option><option value="color-burn">颜色加深</option><option value="hard-light">强光</option><option value="soft-light">柔光</option><option value="difference">差值</option><option value="exclusion">排除</option></select></label>
           <div class="layer-list" id="layerList"></div>
           <div class="layer-footer"><button id="duplicateLayer">复制图层</button><button id="deleteLayer">删除图层</button></div>
         </section>
+        <details class="panel-section adjustment-panel" id="adjustmentPanel">
+          <summary><span><strong>图像调整</strong><small>非破坏性 · 当前图层</small></span><span class="summary-mark">＋</span></summary>
+          <div class="adjustment-controls">
+            <label class="slider-label"><span>亮度</span><span class="slider-value" id="adjust-brightness-value">100%</span><input type="range" id="adjust-brightness" min="50" max="150" value="100"></label>
+            <label class="slider-label"><span>对比度</span><span class="slider-value" id="adjust-contrast-value">100%</span><input type="range" id="adjust-contrast" min="50" max="150" value="100"></label>
+            <label class="slider-label"><span>饱和度</span><span class="slider-value" id="adjust-saturation-value">100%</span><input type="range" id="adjust-saturation" min="0" max="200" value="100"></label>
+            <label class="slider-label"><span>色相</span><span class="slider-value" id="adjust-hue-value">0°</span><input type="range" id="adjust-hue" min="-180" max="180" value="0"></label>
+            <label class="slider-label"><span>模糊</span><span class="slider-value" id="adjust-blur-value">0 px</span><input type="range" id="adjust-blur" min="0" max="8" step="0.5" value="0"></label>
+            <button class="adjustment-reset" id="resetAdjustments">重置图像调整</button>
+          </div>
+        </details>
         <section class="panel-section studio-tips"><span class="tip-mark">✦</span><p><strong>小贴士</strong><br>双指缩放画布，按住空格拖动。作品仅保存在当前设备。</p></section>
         <section class="panel-section project-section">
           <div class="section-heading"><h2>作品与画布</h2></div>
           <div class="project-actions"><button id="canvasSizeFromInspector">画布尺寸</button><button id="openProjectBtn">打开工程</button><button id="exportProjectBtn">导出工程</button></div>
           <input type="file" id="projectInput" accept=".moyu,.json,application/json" hidden>
           <p class="panel-note">工程文件保留图层与动画帧，可备份或转移到其他设备。</p>
+          <button class="panel-help-link" id="helpFromInspector">使用帮助与添加到主屏幕 →</button>
         </section>
       </aside>
     </main>
 
     <section class="timeline" id="timeline" aria-label="动画帧时间轴">
-      <div class="timeline-head"><div class="timeline-title"><span class="timeline-icon">▤</span><div><strong>动画时间轴</strong><small>逐帧绘制 · 本机预览</small></div></div><div class="timeline-actions"><button class="timeline-button" id="onionBtn" title="显示上一帧洋葱皮">◉ 洋葱皮</button><label class="fps-label">FPS <select id="fpsSelect" aria-label="每秒帧数"><option value="2">2</option><option value="4" selected>4</option><option value="6">6</option><option value="8">8</option><option value="12">12</option></select></label><button class="timeline-button" id="playBtn" title="播放动画">▶ 预览</button></div></div>
+      <div class="timeline-head"><div class="timeline-title"><span class="timeline-icon">▤</span><div><strong>动画时间轴</strong><small>逐帧绘制 · 本机预览</small></div></div><div class="timeline-actions"><button class="timeline-button" id="onionBtn" title="显示上一帧洋葱皮">◉ 洋葱皮</button><label class="fps-label">FPS <select id="fpsSelect" aria-label="每秒帧数"><option value="2">2</option><option value="4" selected>4</option><option value="6">6</option><option value="8">8</option><option value="12">12</option></select></label><button class="timeline-button" id="playBtn" title="播放动画">▶ 预览</button><button class="timeline-button" id="exportGifBtn" title="导出当前动画为 GIF">导出 GIF</button></div></div>
       <div class="frame-strip"><button class="frame-add" id="addFrame" title="新增空白帧"><span>＋</span><small>新帧</small></button><button class="frame-add duplicate-frame" id="duplicateFrame" title="复制当前帧"><span>▣</span><small>复制</small></button><div class="frames" id="framesList"><span class="timeline-empty">开始创作后，可添加并播放动画帧</span></div><div class="frame-tools"><button id="prevFrame" title="上一帧">‹</button><button id="nextFrame" title="下一帧">›</button><button id="deleteFrame" title="删除当前帧">⌫</button></div></div>
     </section>
   </div>
@@ -121,6 +136,7 @@
       <div class="help-card"><span>02</span><div><strong>整理你的作品</strong><p>右侧面板可调颜色、笔刷和图层。添加图层后可独立控制显示与透明度。</p></div></div>
       <div class="help-card"><span>03</span><div><strong>保存与导出</strong><p>草稿保存在这台设备的浏览器中；点“导出 PNG”即可保存透明背景作品。</p></div></div>
       <div class="help-card"><span>04</span><div><strong>画布与工程文件</strong><p>可切换常用画布尺寸，导出 .moyu 工程文件备份完整图层和动画帧；打开工程会替换当前画布。</p></div></div>
+      <div class="help-card"><span>05</span><div><strong>选区、图层与动画</strong><p>选区内拖动可移动内容，拖四角可缩放，顶部工具栏可顺时针旋转 90°。图层支持混合模式与非破坏性图像调整；动画时间轴可导出 GIF。</p></div></div>
       <div class="install-note"><strong>添加到 iPhone 主屏幕</strong><p>在 Safari 打开本页 → 点“分享” → 选择“添加到主屏幕” → 打开“作为网页 App 打开” → 点“添加”。</p></div>
     </div>
   </dialog>
