@@ -20,7 +20,7 @@ with sync_playwright() as p:
  with page.expect_download() as dl:page.locator('#exportGifBtn').click()
  gif=Image.open(dl.value.path());gif.seek(1);img=gif.convert('RGBA')
  for x,y in [(0,0),(15,20),(127,127),(70,40)]:
-  r,g,bl,_=noise.getpixel((x,y));q=min(((r>>5)<<5)|((g>>5)<<2)|(bl>>6),254);exp=(round(((q>>5)&7)*255/7),round(((q>>2)&7)*255/7),round((q&3)*255/3),255);assert img.getpixel((x,y))==exp
+  r,g,bl,_=noise.getpixel((x,y));q=min(((r>>5)<<5)|((g>>5)<<2)|(bl>>6),254);exp=(255,255,255,255) if q==254 else (round(((q>>5)&7)*255/7),round(((q>>2)&7)*255/7),round((q&3)*255/3),255);assert img.getpixel((x,y))==exp
  print('PASS long random GIF decodes across dictionary resets')
  load('/tmp/moyu-transparent.moyu')
  with page.expect_download() as dl:page.locator('#exportGifBtn').click()

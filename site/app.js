@@ -694,6 +694,7 @@
       ascii('GIF89a'); word(W); word(H); push(0xf7); push(0); push(0);
       push(0); push(0); push(0);
       for (let q = 0; q < 255; q++) {
+        if (q === 254) { push(255); push(255); push(255); continue; }
         const r = (q >> 5) & 7, g = (q >> 2) & 7, b = q & 3;
         push(Math.round(r * 255 / 7)); push(Math.round(g * 255 / 7)); push(Math.round(b * 255 / 3));
       }

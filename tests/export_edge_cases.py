@@ -8,6 +8,7 @@ def data_url(image):
 a=Image.new('RGBA',(64,64)); b=Image.new('RGBA',(64,64))
 a.putdata([(random.randrange(256),random.randrange(256),random.randrange(256),255) for _ in range(4096)])
 b.putdata([(random.randrange(256),random.randrange(256),random.randrange(256),255) for _ in range(4096)])
+a.putpixel((0,0),(255,255,255,255)); b.putpixel((0,0),(255,255,255,255))
 proj={'format':'moyu-artboard','version':1,'title':'随机动画','width':64,'height':64,'activeId':'a','animLayerId':'a','frameIndex':0,'layers':[{'id':'a','name':'画','image':data_url(a),'opacity':1,'visible':True}],'frames':[{'src':data_url(a)},{'src':data_url(b)}]}
 Path('/tmp/moyu-noise.moyu').write_text(json.dumps(proj))
 def run():
@@ -24,7 +25,7 @@ def run():
     gif.seek(n); got=gif.convert('RGBA')
     for x,y in [(0,0),(1,1),(22,32),(63,63),(40,8)]:
      r,g,bb,_=source.getpixel((x,y)); q=((r>>5)<<5)|((g>>5)<<2)|(bb>>6); q=min(q,254)
-     expected=(round(((q>>5)&7)*255/7),round(((q>>2)&7)*255/7),round((q&3)*255/3),255)
+     expected=(255,255,255,255) if q==254 else (round(((q>>5)&7)*255/7),round(((q>>2)&7)*255/7),round((q&3)*255/3),255)
      assert got.getpixel((x,y))==expected,(fallback,n,x,y,got.getpixel((x,y)),expected)
    page.locator('#adjustmentPanel summary').click(); page.locator('#adjust-saturation').fill('0'); page.locator('#adjust-brightness').fill('50')
    with page.expect_download(timeout=30000) as dl: page.locator('#exportBtn').click()
