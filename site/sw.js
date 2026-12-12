@@ -1,4 +1,4 @@
-const CACHE = 'moyu-artboard-shell-v8';
+const CACHE = 'moyu-artboard-shell-v9';
 const ASSETS = ['./', './index.html', './style.css', './app.js', './vendor/ag-psd-34.2.6.bundle.js', './manifest.webmanifest', './icon.svg', './apple-touch-icon.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting()));

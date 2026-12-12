@@ -110,6 +110,13 @@
         <section class="panel-section layer-section">
           <div class="section-heading"><div class="layer-title"><h2>图层</h2><span class="layer-count" id="layerCount">1</span></div><div class="layer-add-actions"><button class="add-layer" id="addGroup" title="新建图层组">▣</button><button class="add-layer" id="addLayer" title="新建图层">＋</button></div></div>
           <div class="layer-controls"><label>当前图层不透明度 <span id="layerOpacityValue">100%</span></label><input type="range" id="layerOpacitySlider" min="0" max="100" value="100"></div>
+          <div class="mask-tools" aria-label="图层蒙版">
+            <div class="mask-edit-status" id="maskEditStatus">正在编辑图层</div>
+            <div class="mask-tool-row"><button id="addMaskBtn" type="button">＋ 添加白色蒙版</button><button id="editMaskBtn" type="button" disabled>编辑蒙版</button></div>
+            <div class="mask-tool-row mask-paint-row"><button id="maskHideBtn" type="button" class="active" aria-pressed="true">黑色隐藏</button><button id="maskShowBtn" type="button" aria-pressed="false">白色恢复</button></div>
+            <div class="mask-tool-row mask-action-row"><button id="invertMaskBtn" type="button" disabled>反相</button><button id="toggleMaskBtn" type="button" disabled>停用蒙版</button><button id="removeMaskBtn" type="button" disabled>删除</button></div>
+            <p class="mask-note">白色显示、黑色隐藏；选择画笔或橡皮在蒙版上涂抹，图层原像素保持不变。蒙版随 .moyu 工程和本机草稿保存。</p>
+          </div>
           <label class="select-label blend-label"><span>混合模式</span><select id="layerBlendMode" aria-label="当前图层混合模式"><option value="source-over">正常</option><option value="multiply">正片叠底</option><option value="screen">滤色</option><option value="overlay">叠加</option><option value="darken">变暗</option><option value="lighten">变亮</option><option value="color-dodge">颜色减淡</option><option value="color-burn">颜色加深</option><option value="hard-light">强光</option><option value="soft-light">柔光</option><option value="difference">差值</option><option value="exclusion">排除</option></select></label>
           <div class="layer-list" id="layerList"></div>
           <div class="layer-group-tools"><select id="layerGroupTarget" aria-label="选择图层组"><option value="">未分组</option></select><button id="applyLayerGroup">移入组</button><button id="ungroupLayer">移出组</button></div>
@@ -136,7 +143,7 @@
             <div class="psd-tools-heading">PSD 图层交换</div>
             <div class="psd-actions"><button id="importPsdBtn">导入 PSD</button><button id="exportPsdBtn">导出 PSD</button></div>
             <input type="file" id="psdInput" accept=".psd,image/vnd.adobe.photoshop,application/octet-stream" hidden>
-            <p class="panel-note">支持离线读取与写入 8 位 RGB PSD。普通像素图层、基础混合模式和单层级组可保留；复杂 PSD 会以合成图像导入。PSB 暂不支持。</p>
+            <p class="panel-note">支持离线读取与写入 8 位 RGB PSD。普通像素图层、基础混合模式和单层级组可保留；复杂 PSD 会以合成图像导入。自建图层蒙版导出 PSD 时会栅格化并附隐藏合成备份。PSB 暂不支持。</p>
           </div>
           <button class="panel-help-link" id="helpFromInspector">使用帮助与添加到主屏幕 →</button>
         </section>
@@ -156,8 +163,8 @@
       <div class="help-card"><span>02</span><div><strong>整理你的作品</strong><p>右侧面板可调颜色、笔刷和图层。添加图层后可独立控制显示与透明度。</p></div></div>
       <div class="help-card"><span>03</span><div><strong>保存与导出</strong><p>草稿保存在这台设备的浏览器中；点“导出 PNG”即可保存透明背景作品。</p></div></div>
       <div class="help-card"><span>04</span><div><strong>画布与工程文件</strong><p>可切换常用画布尺寸，导出 .moyu 工程文件备份完整图层和动画帧；打开工程会替换当前画布。</p></div></div>
-      <div class="help-card"><span>05</span><div><strong>选区、图层与动画</strong><p>选区内拖动可移动内容，拖四角可缩放，顶部工具栏可顺时针旋转 90°。图层支持混合模式与非破坏性图像调整；动画时间轴可导出 GIF。</p></div></div>
-      <div class="help-card"><span>06</span><div><strong>PSD 图层交换</strong><p>工程面板可离线导入或导出标准 8 位 RGB PSD。动画不会写入 PSD，调整会栅格化；导出时会附隐藏的合成备份图层。复杂 PSD 以合成画面导入。</p></div></div>
+      <div class="help-card"><span>05</span><div><strong>选区、图层与动画</strong><p>选区内拖动可移动内容，拖四角可缩放，顶部工具栏可顺时针旋转 90°。图层支持混合模式、非破坏性调整和可编辑蒙版：白色显示、黑色隐藏，蒙版笔触可撤销并保存在工程/本机草稿中；动画时间轴可导出 GIF。</p></div></div>
+      <div class="help-card"><span>06</span><div><strong>PSD 图层交换</strong><p>工程面板可离线导入或导出标准 8 位 RGB PSD。动画、调整和蒙版会栅格化；必要时附隐藏的合成备份图层。复杂 PSD 以合成画面导入。</p></div></div>
       <div class="install-note"><strong>添加到 iPhone 主屏幕</strong><p>在 Safari 打开本页 → 点“分享” → 选择“添加到主屏幕” → 打开“作为网页 App 打开” → 点“添加”。</p></div>
     </div>
   </dialog>

@@ -106,7 +106,7 @@ def run():
         if engine != 'webkit':
             context = browser.new_context(viewport={'width': 390, 'height': 844})
             page = context.new_page(); page.goto(BASE, wait_until='networkidle')
-            page.wait_for_function("async()=>{const r=await navigator.serviceWorker?.getRegistration();if(!r?.active)return false;const c=await caches.open('moyu-artboard-shell-v7');return Boolean(await c.match('./vendor/ag-psd-34.2.6.bundle.js'))}", timeout=15000)
+            page.wait_for_function("async()=>{const r=await navigator.serviceWorker?.getRegistration();if(!r?.active)return false;const c=await caches.open('moyu-artboard-shell-v9');return Boolean(await c.match('./vendor/ag-psd-34.2.6.bundle.js'))}", timeout=15000)
             context.set_offline(True); page.reload(wait_until='networkidle', timeout=15000)
             assert page.evaluate("typeof window.agPsd?.readPsd === 'function'"), 'PSD library did not load offline from the app cache'
             print('PASS offline service-worker cache includes the local PSD reader/writer')

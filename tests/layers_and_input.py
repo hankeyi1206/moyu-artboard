@@ -117,7 +117,7 @@ def test_groups(page, path):
     page.evaluate("document.querySelector('#saveBtn').click()"); page.wait_for_timeout(500)
     with page.expect_download(timeout=30000) as info: page.locator('#exportProjectBtn').click()
     export = json.loads(Path(info.value.path()).read_text())
-    assert export['version'] == 2 and len(export['groups']) == 1
+    assert export['version'] == 3 and len(export['groups']) == 1
     assert all(layer['groupId'] == export['groups'][0]['id'] for layer in export['layers']), 'group membership absent from project'
     open_project(page, info.value.path())
     assert page.locator('.layer-group-row').count() == 1 and page.locator('.layer-row.group-child').count() == 2, 'project group roundtrip failed'

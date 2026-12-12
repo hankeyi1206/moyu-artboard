@@ -21,7 +21,7 @@
     liquifyRadius: 64, liquifyStrength: 35, liquifyCursorPoint: null,
     symmetry: false, shapeStyle: 'stroke', fillTolerance: 30, sampleAllLayers: false,
     zoom: 1, panX: 0, panY: 0, baseW: 700, baseH: 525,
-    layers: [], groups: [], activeId: null, selectedRect: null, selectionPoints: null, selectionTransform: null, polygonPoints: null, drawing: null, panDrag: null, pointers: new Map(),
+    layers: [], groups: [], activeId: null, editingMask: false, maskPaintValue: 0, selectedRect: null, selectionPoints: null, selectionTransform: null, polygonPoints: null, drawing: null, panDrag: null, pointers: new Map(),
     gesture: null, spaceDown: false, dirty: false, revision: 0, saveRequested: false, saveTimer: null, db: null, savePromise: null,
     undoActions: [], redoActions: [],
     frames: [], frameIndex: 0, animLayerId: null, playing: false, playTimer: null, frameBusy: false,
@@ -51,16 +51,30 @@
   function makeLayer(name) {
     const canvas = document.createElement('canvas');
     canvas.width = W; canvas.height = H; canvas.className = 'layer-canvas'; canvas.setAttribute('aria-hidden', 'true');
-    const layer = { id: `layer-${Date.now()}-${nextLayerId++}`, name, canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: true, opacity: 1, blendMode: 'source-over', adjustments: defaultAdjustments(), undo: [], redo: [] };
+    const layer = { id: `layer-${Date.now()}-${nextLayerId++}`, name, canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }), renderCanvas: null, maskCanvas: null, maskEnabled: true, visible: true, opacity: 1, blendMode: 'source-over', adjustments: defaultAdjustments(), undo: [], redo: [] };
     return layer;
+  }
+  function ensureRenderCanvas(layer) {
+    if (!layer.renderCanvas) {
+      layer.renderCanvas = document.createElement('canvas');
+      layer.renderCanvas.width = W; layer.renderCanvas.height = H; layer.renderCanvas.className = 'layer-render-cache';
+    } else if (layer.renderCanvas.width !== W || layer.renderCanvas.height !== H) {
+      layer.renderCanvas.width = W; layer.renderCanvas.height = H;
+    }
+    return layer.renderCanvas;
+  }
+  function releaseRenderCanvas(layer) {
+    if (!layer?.renderCanvas) return;
+    layer.renderCanvas.width = 0; layer.renderCanvas.height = 0; layer.renderCanvas.remove(); layer.renderCanvas = null;
   }
   const activeLayer = () => state.layers.find(layer => layer.id === state.activeId) || state.layers[state.layers.length - 1];
   const findLayer = (id) => state.layers.find(layer => layer.id === id);
   function setActive(id) {
     const layer = findLayer(id); if (!layer) return;
     if (state.activeId !== id && state.selectedRect) cancelSelection();
+    if (state.activeId !== id && !layer.maskCanvas) state.editingMask = false;
     state.activeId = id;
-    renderLayers(); renderLayerList(); updateHistoryButtons();
+    renderLayers(); renderLayerList(); updateHistoryButtons(); updateMaskControls();
   }
   const findGroup = (id) => state.groups.find(group => group.id === id);
   const groupForLayer = (layer) => layer?.groupId ? findGroup(layer.groupId) : null;
@@ -78,19 +92,36 @@
   }
   function renderLayers() {
     state.layers.forEach((layer, index) => {
-      layer.canvas.style.zIndex = String(index + 1);
-      layer.canvas.style.opacity = String(layer.opacity);
-      layer.canvas.style.display = isLayerVisible(layer) ? 'block' : 'none';
-      layer.canvas.style.mixBlendMode = layer.blendMode === 'source-over' ? 'normal' : layer.blendMode;
-      layer.canvas.style.filter = layerFilter(layer.adjustments, state.baseW / W);
-      $('layerStack').append(layer.canvas);
+      const displayCanvas = layerDisplayCanvas(layer);
+      displayCanvas.style.zIndex = String(index + 1);
+      displayCanvas.style.opacity = String(layer.opacity);
+      displayCanvas.style.display = isLayerVisible(layer) ? 'block' : 'none';
+      displayCanvas.style.mixBlendMode = layer.blendMode === 'source-over' ? 'normal' : layer.blendMode;
+      displayCanvas.style.filter = layerFilter(layer.adjustments, state.baseW / W);
+      $('layerStack').append(displayCanvas);
     });
     const animIndex = Math.max(0, state.layers.findIndex(layer => layer.id === state.animLayerId));
     els.onion.style.zIndex = '20';
     els.overlay.style.zIndex = '30';
     els.layerCount.textContent = String(state.layers.length);
     updateLayerOpacityControl();
-    updateLayerSettingsControls();
+    updateLayerSettingsControls(); updateMaskControls();
+  }
+  function layerDisplayCanvas(layer) {
+    if (!layer.maskCanvas || !layer.maskEnabled) { layer.canvas.className = 'layer-canvas'; releaseRenderCanvas(layer); return layer.canvas; }
+    const renderCanvas = ensureRenderCanvas(layer), ctx = renderCanvas.getContext('2d');
+    ctx.clearRect(0, 0, W, H); ctx.globalCompositeOperation = 'source-over'; ctx.drawImage(layer.canvas, 0, 0);
+    ctx.globalCompositeOperation = 'destination-in'; ctx.drawImage(layer.maskCanvas, 0, 0); ctx.globalCompositeOperation = 'source-over';
+    layer.canvas.className = 'layer-source-canvas'; renderCanvas.className = 'layer-canvas';
+    return renderCanvas;
+  }
+  function layerSourceWithMask(layer, source) {
+    if (!layer.maskCanvas || !layer.maskEnabled) { releaseRenderCanvas(layer); return source; }
+    if (source === layer.canvas) return layerDisplayCanvas(layer);
+    const renderCanvas = ensureRenderCanvas(layer), ctx = renderCanvas.getContext('2d');
+    ctx.clearRect(0, 0, W, H); ctx.globalCompositeOperation = 'source-over'; ctx.drawImage(source, 0, 0);
+    ctx.globalCompositeOperation = 'destination-in'; ctx.drawImage(layer.maskCanvas, 0, 0); ctx.globalCompositeOperation = 'source-over';
+    return renderCanvas;
   }
   function renderLayerList() {
     els.layerList.replaceChildren();
@@ -108,7 +139,13 @@
       const down = document.createElement('button'); down.type = 'button'; down.textContent = '⌄'; down.title = '下移图层';
       up.addEventListener('click', event => { event.stopPropagation(); moveLayer(layer.id, 1); });
       down.addEventListener('click', event => { event.stopPropagation(); moveLayer(layer.id, -1); });
-      order.append(up, down); row.append(eye, name, order); return row;
+      order.append(up, down); row.append(eye, name);
+      if (layer.maskCanvas) {
+        const mask = document.createElement('button'); mask.type = 'button'; mask.className = `layer-mask-thumb${layer.id === state.activeId && state.editingMask ? ' editing' : ''}`; mask.title = `编辑「${layer.name}」的蒙版`; mask.setAttribute('aria-label', `编辑${layer.name}的图层蒙版`);
+        const preview = document.createElement('canvas'); preview.width = 36; preview.height = 24; preview.setAttribute('aria-hidden', 'true'); preview.getContext('2d').drawImage(layer.maskCanvas, 0, 0, 36, 24); mask.append(preview);
+        mask.addEventListener('click', event => { event.stopPropagation(); setActive(layer.id); setMaskEditing(true); }); row.append(mask);
+      }
+      row.append(order); return row;
     };
     [...layerUnits()].reverse().forEach(unit => {
       if (unit.type === 'layer') { els.layerList.append(makeLayerRow(unit.layer)); return; }
@@ -180,6 +217,67 @@
       if (readout) readout.textContent = key === 'hue' ? `${value}°` : key === 'blur' ? `${value} px` : `${value}%`;
     });
   }
+  function documentSurfaceCount(layers = state.layers, frameCount = state.frames.length) {
+    const masks = layers.filter(layer => layer.maskCanvas);
+    const renderCaches = layers.filter(layer => layer.maskCanvas && layer.maskEnabled);
+    return layers.length + frameCount + masks.length + renderCaches.length;
+  }
+  function maskSurfaceCount() { return documentSurfaceCount(); }
+  function withinSurfaceBudget(width = W, height = H, surfaces = maskSurfaceCount()) { return width * height * surfaces <= 40_000_000; }
+  function makeWhiteMask() {
+    const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true }); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H); return canvas;
+  }
+  function updateMaskControls() {
+    const layer = activeLayer(); if (!layer || !$('maskEditStatus')) return;
+    $('maskEditStatus').textContent = state.editingMask ? `正在编辑蒙版 · ${layer.name}` : `正在编辑图层 · ${layer.name}`;
+    $('addMaskBtn').disabled = Boolean(layer.maskCanvas);
+    $('editMaskBtn').disabled = !layer.maskCanvas; $('editMaskBtn').classList.toggle('active', state.editingMask); $('editMaskBtn').textContent = state.editingMask ? '编辑图层' : '编辑蒙版';
+    $('maskHideBtn').classList.toggle('active', state.maskPaintValue === 0); $('maskHideBtn').setAttribute('aria-pressed', String(state.maskPaintValue === 0));
+    $('maskShowBtn').classList.toggle('active', state.maskPaintValue === 255); $('maskShowBtn').setAttribute('aria-pressed', String(state.maskPaintValue === 255));
+    $('invertMaskBtn').disabled = !layer.maskCanvas; $('toggleMaskBtn').disabled = !layer.maskCanvas; $('removeMaskBtn').disabled = !layer.maskCanvas;
+    $('toggleMaskBtn').textContent = layer.maskEnabled ? '停用蒙版' : '启用蒙版';
+  }
+  function setMaskEditing(enabled) {
+    const layer = activeLayer();
+    if (enabled && !layer?.maskCanvas) { toastStatus('请先为当前图层添加蒙版'); return; }
+    state.editingMask = Boolean(enabled); if (state.editingMask) setTool('brush');
+    updateMaskControls(); renderLayerList();
+  }
+  function pushStructuralAction(action) {
+    state.undoActions.push(action); if (state.undoActions.length > HISTORY_LIMIT) state.undoActions.shift();
+    state.redoActions.length = 0; updateHistoryButtons();
+  }
+  function addLayerMask() {
+    const layer = activeLayer(); if (!layer || layer.maskCanvas) return;
+    if (!withinSurfaceBudget(W, H, maskSurfaceCount() + 2)) { toastStatus('蒙版及其合成缓存会超过当前画布的内存保护上限'); return; }
+    const mask = makeWhiteMask(), editingBefore = state.editingMask; layer.maskCanvas = mask; layer.maskEnabled = true;
+    pushStructuralAction({ type: 'mask-structure', layerId: layer.id, before: null, after: mask, enabledBefore: true, enabledAfter: true, editingBefore, editingAfter: true });
+    state.editingMask = true; setTool('brush'); renderLayers(); renderLayerList(); scheduleSave(); toastStatus('已添加白色蒙版；用黑色隐藏、白色恢复');
+  }
+  function removeLayerMask() {
+    const layer = activeLayer(); if (!layer?.maskCanvas) return;
+    const before = layer.maskCanvas, enabledBefore = layer.maskEnabled, editingBefore = state.editingMask; layer.maskCanvas = null; layer.maskEnabled = true; state.editingMask = false;
+    pushStructuralAction({ type: 'mask-structure', layerId: layer.id, before, after: null, enabledBefore, enabledAfter: true, editingBefore, editingAfter: false });
+    renderLayers(); renderLayerList(); scheduleSave(); toastStatus('蒙版已移除，可撤销恢复');
+  }
+  function toggleLayerMask() {
+    const layer = activeLayer(); if (!layer?.maskCanvas) return;
+    if (!layer.maskEnabled && !withinSurfaceBudget(W, H, maskSurfaceCount() + 1)) { toastStatus('启用蒙版缓存会超过当前画布的内存保护上限'); return; }
+    const before = layer.maskEnabled; layer.maskEnabled = !before;
+    pushStructuralAction({ type: 'mask-enabled', layerId: layer.id, before, after: layer.maskEnabled });
+    renderLayers(); renderLayerList(); scheduleSave();
+  }
+  function invertLayerMask() {
+    const layer = activeLayer(); if (!layer?.maskCanvas) return;
+    const ctx = layer.maskCanvas.getContext('2d', { willReadFrequently: true });
+    try {
+      const action = pushUndo(layer, 'mask'); if (!action) return;
+      const image = ctx.getImageData(0, 0, W, H);
+      for (let i = 0; i < image.data.length; i += 4) { image.data[i] = 255; image.data[i + 1] = 255; image.data[i + 2] = 255; image.data[i + 3] = 255 - image.data[i + 3]; }
+      ctx.putImageData(image, 0, 0); onContentChanged(layer, 'mask'); toastStatus('蒙版已反相');
+    } catch (err) { console.warn('蒙版反相失败', err); toastStatus('蒙版反相失败，请减小画布'); }
+  }
   function renderPalette() {
     els.palette.replaceChildren();
     paletteColors.forEach(color => {
@@ -214,6 +312,7 @@
     updateBrushPreview();
   }
   function setTool(tool) {
+    if (state.editingMask && !['brush', 'eraser'].includes(tool)) { toastStatus('蒙版编辑支持画笔和橡皮；退出蒙版后可使用其他工具'); return; }
     const keepPathSelection = state.selectedRect && tool === 'select' && ['lasso', 'polygon'].includes(state.tool);
     if (tool !== state.tool && (state.polygonPoints || (state.selectedRect && !keepPathSelection))) cancelSelection();
     state.tool = tool;
@@ -230,14 +329,16 @@
     state.undoActions.length = 0; state.redoActions.length = 0;
     state.layers.forEach(layer => { layer.undo.length = 0; layer.redo.length = 0; }); updateHistoryButtons();
   }
-  function pushUndo(layer = activeLayer()) {
+  function pushUndo(layer = activeLayer(), target = 'pixels') {
     if (!layer) return null;
     try {
-      const before = layer.ctx.getImageData(0, 0, W, H);
+      const ctx = target === 'mask' ? layer.maskCanvas?.getContext('2d', { willReadFrequently: true }) : layer.ctx;
+      if (!ctx) return null;
+      const before = ctx.getImageData(0, 0, W, H);
       layer.undo.push(before);
       if (layer.undo.length > HISTORY_LIMIT) layer.undo.shift();
       layer.redo.length = 0;
-      const action = { type: 'pixels', layerId: layer.id, before };
+      const action = { type: 'pixels', target, layerId: layer.id, before };
       state.undoActions.push(action);
       if (state.undoActions.length > HISTORY_LIMIT) state.undoActions.shift();
       state.redoActions.length = 0; state.layers.forEach(item => { if (item !== layer) item.redo.length = 0; });
@@ -254,8 +355,17 @@
     const action = state.undoActions.pop(); if (!action) return;
     if (action.type === 'pixels') {
       const layer = findLayer(action.layerId); if (!layer) { updateHistoryButtons(); return; }
-      action.after = layer.ctx.getImageData(0, 0, W, H); layer.ctx.putImageData(action.before, 0, 0);
-      if (layer.undo.length) layer.undo.pop(); layer.redo.push(action.after); onContentChanged(layer);
+      const ctx = action.target === 'mask' ? layer.maskCanvas?.getContext('2d', { willReadFrequently: true }) : layer.ctx;
+      if (!ctx) { updateHistoryButtons(); return; }
+      action.after = ctx.getImageData(0, 0, W, H); ctx.putImageData(action.before, 0, 0);
+      if (layer.undo.length) layer.undo.pop(); layer.redo.push(action.after); onContentChanged(layer, action.target);
+    } else if (action.type === 'mask-structure') {
+      const layer = findLayer(action.layerId); if (!layer) { updateHistoryButtons(); return; }
+      layer.maskCanvas = action.before; layer.maskEnabled = action.enabledBefore; state.editingMask = Boolean(layer.maskCanvas && action.editingBefore);
+      renderLayers(); renderLayerList(); scheduleSave();
+    } else if (action.type === 'mask-enabled') {
+      const layer = findLayer(action.layerId); if (!layer) { updateHistoryButtons(); return; }
+      layer.maskEnabled = action.before; renderLayers(); renderLayerList(); scheduleSave();
     } else if (action.type === 'merge') {
       const lower = findLayer(action.lowerId); if (!lower) { updateHistoryButtons(); return; }
       lower.ctx.putImageData(action.lowerBefore, 0, 0); Object.assign(lower, action.lowerMetaBefore);
@@ -268,21 +378,31 @@
     const action = state.redoActions.pop(); if (!action) return;
     if (action.type === 'pixels') {
       const layer = findLayer(action.layerId); if (!layer) { updateHistoryButtons(); return; }
-      layer.ctx.putImageData(action.after, 0, 0); layer.undo.push(action.before); if (layer.redo.length) layer.redo.pop(); onContentChanged(layer);
+      const ctx = action.target === 'mask' ? layer.maskCanvas?.getContext('2d', { willReadFrequently: true }) : layer.ctx;
+      if (!ctx) { updateHistoryButtons(); return; }
+      ctx.putImageData(action.after, 0, 0); layer.undo.push(action.before); if (layer.redo.length) layer.redo.pop(); onContentChanged(layer, action.target);
+    } else if (action.type === 'mask-structure') {
+      const layer = findLayer(action.layerId); if (!layer) { updateHistoryButtons(); return; }
+      layer.maskCanvas = action.after; layer.maskEnabled = action.enabledAfter; state.editingMask = Boolean(layer.maskCanvas && action.editingAfter);
+      renderLayers(); renderLayerList(); scheduleSave();
+    } else if (action.type === 'mask-enabled') {
+      const layer = findLayer(action.layerId); if (!layer) { updateHistoryButtons(); return; }
+      layer.maskEnabled = action.after; renderLayers(); renderLayerList(); scheduleSave();
     } else if (action.type === 'merge') {
       const lower = findLayer(action.lowerId); if (!lower) { updateHistoryButtons(); return; }
       lower.ctx.putImageData(action.lowerAfter, 0, 0); Object.assign(lower, action.lowerMetaAfter);
       state.layers = state.layers.filter(layer => layer !== action.upperLayer);
-      action.upperLayer.canvas.remove();
+      action.upperLayer.canvas.remove(); releaseRenderCanvas(action.upperLayer);
       state.activeId = action.lowerId; renderLayers(); renderLayerList(); onContentChanged(lower);
     }
     state.undoActions.push(action); updateHistoryButtons();
   }
   function addLayer(name = `图层 ${state.layers.length + 1}`) {
+    if (!withinSurfaceBudget(W, H, maskSurfaceCount() + 1)) { toastStatus('新增图层会超过当前画布的内存保护上限'); return null; }
     const layer = makeLayer(name); layer.groupId = activeLayer()?.groupId || null;
     if (layer.groupId) { const indices = state.layers.map((item, index) => item.groupId === layer.groupId ? index : -1).filter(index => index >= 0); state.layers.splice(indices.length ? indices[indices.length - 1] + 1 : state.layers.length, 0, layer); }
     else state.layers.push(layer);
-    state.activeId = layer.id;
+    state.activeId = layer.id; state.editingMask = false;
     renderLayers(); renderLayerList(); updateHistoryButtons(); scheduleSave(); return layer;
   }
   function deleteLayer() {
@@ -291,14 +411,17 @@
     if (layer.id === state.animLayerId && state.frames.length) { toastStatus('动画图层正在使用，不能删除'); return; }
     const keepAction = action => action.layerId !== layer.id && action.lowerId !== layer.id && action.upperLayer !== layer;
     state.undoActions = state.undoActions.filter(keepAction); state.redoActions = state.redoActions.filter(keepAction);
-    state.layers = state.layers.filter(item => item !== layer); layer.canvas.remove();
+    state.layers = state.layers.filter(item => item !== layer); layer.canvas.remove(); releaseRenderCanvas(layer); state.editingMask = false;
     state.activeId = state.layers[state.layers.length - 1].id; renderLayers(); renderLayerList(); updateHistoryButtons(); onContentChanged(activeLayer());
   }
   function duplicateLayer() {
     const source = activeLayer(); if (!source) return;
+    const addedSurfaces = 1 + Number(Boolean(source.maskCanvas)) + Number(Boolean(source.maskCanvas && source.maskEnabled));
+    if (!withinSurfaceBudget(W, H, maskSurfaceCount() + addedSurfaces)) { toastStatus('复制图层会超过当前画布的内存保护上限'); return; }
     const copy = makeLayer(`${source.name} 副本`); copy.ctx.drawImage(source.canvas, 0, 0); copy.opacity = source.opacity; copy.visible = source.visible; copy.blendMode = source.blendMode; copy.adjustments = { ...source.adjustments };
+    if (source.maskCanvas) { copy.maskCanvas = document.createElement('canvas'); copy.maskCanvas.width = W; copy.maskCanvas.height = H; copy.maskCanvas.getContext('2d').drawImage(source.maskCanvas, 0, 0); copy.maskEnabled = source.maskEnabled; }
     copy.groupId = source.groupId || null;
-    state.layers.splice(state.layers.indexOf(source) + 1, 0, copy); state.activeId = copy.id;
+    state.layers.splice(state.layers.indexOf(source) + 1, 0, copy); state.activeId = copy.id; state.editingMask = false;
     renderLayers(); renderLayerList(); updateHistoryButtons(); scheduleSave();
   }
   function mergeDownLayer() {
@@ -309,20 +432,21 @@
     if (source.blendMode !== 'source-over' || lower.blendMode !== 'source-over') { toastStatus('向下合并目前要求两个图层都使用“正常”混合模式'); return; }
     if (source.id === state.animLayerId || lower.id === state.animLayerId) { toastStatus('请先结束此动画图层的帧编辑，再合并'); return; }
     try {
-      const action = { type: 'merge', lowerId: lower.id, upperLayer: source, upperIndex: sourceIndex, lowerBefore: lower.ctx.getImageData(0, 0, W, H), lowerMetaBefore: { opacity: lower.opacity, visible: lower.visible, blendMode: lower.blendMode, adjustments: { ...lower.adjustments }, groupId: lower.groupId || null }, activeBefore: state.activeId };
+      const action = { type: 'merge', lowerId: lower.id, upperLayer: source, upperIndex: sourceIndex, lowerBefore: lower.ctx.getImageData(0, 0, W, H), lowerMetaBefore: { opacity: lower.opacity, visible: lower.visible, blendMode: lower.blendMode, adjustments: { ...lower.adjustments }, groupId: lower.groupId || null, maskCanvas: lower.maskCanvas, maskEnabled: lower.maskEnabled }, activeBefore: state.activeId };
       const merged = document.createElement('canvas'); merged.width = W; merged.height = H;
       const ctx = merged.getContext('2d');
       const drawLayer = layer => {
         ctx.save(); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = layer.opacity;
-        if (canvasFilterSupported) { ctx.filter = layerFilter(layer.adjustments); ctx.drawImage(layer.canvas, 0, 0); }
-        else ctx.drawImage(softwareFilter(layer.canvas, layer.adjustments), 0, 0);
+        const sourceCanvas = layerSourceWithMask(layer, layer.canvas);
+        if (canvasFilterSupported) { ctx.filter = layerFilter(layer.adjustments); ctx.drawImage(sourceCanvas, 0, 0); }
+        else ctx.drawImage(softwareFilter(sourceCanvas, layer.adjustments), 0, 0);
         ctx.restore();
       };
       drawLayer(lower); drawLayer(source);
       lower.ctx.clearRect(0, 0, W, H); lower.ctx.drawImage(merged, 0, 0);
-      lower.opacity = 1; lower.adjustments = defaultAdjustments();
-      state.layers.splice(sourceIndex, 1); source.canvas.remove(); state.activeId = lower.id;
-      action.lowerAfter = lower.ctx.getImageData(0, 0, W, H); action.lowerMetaAfter = { opacity: lower.opacity, visible: lower.visible, blendMode: lower.blendMode, adjustments: { ...lower.adjustments }, groupId: lower.groupId || null }; state.undoActions.push(action);
+      lower.opacity = 1; lower.adjustments = defaultAdjustments(); lower.maskCanvas = null; lower.maskEnabled = true;
+      state.layers.splice(sourceIndex, 1); source.canvas.remove(); releaseRenderCanvas(source); state.activeId = lower.id; state.editingMask = false;
+      action.lowerAfter = lower.ctx.getImageData(0, 0, W, H); action.lowerMetaAfter = { opacity: lower.opacity, visible: lower.visible, blendMode: lower.blendMode, adjustments: { ...lower.adjustments }, groupId: lower.groupId || null, maskCanvas: null, maskEnabled: true }; state.undoActions.push(action);
       if (state.undoActions.length > HISTORY_LIMIT) state.undoActions.shift(); state.redoActions.length = 0;
       renderLayers(); renderLayerList(); updateHistoryButtons(); onContentChanged(lower); toastStatus('已向下合并，可撤销恢复图层');
     } catch (err) { console.warn('向下合并失败', err); toastStatus('合并失败，请先减小画布或关闭部分图层'); }
@@ -335,7 +459,11 @@
     }
     scheduleSave();
   }
-  function onContentChanged(layer = activeLayer()) { markDirty(); if (layer) updateFrameFromLayer(layer); }
+  function onContentChanged(layer = activeLayer(), target = 'pixels') {
+    markDirty();
+    if (layer && target !== 'mask') updateFrameFromLayer(layer);
+    if (target === 'mask' || (layer?.maskCanvas && layer.maskEnabled)) { renderLayers(); renderLayerList(); }
+  }
   function updateFrameFromLayer(layer) {
     if (state.frames.length && layer.id === state.animLayerId && state.frames[state.frameIndex]) {
       state.frames[state.frameIndex].src = layer.canvas.toDataURL('image/png'); renderFrames(); renderOnion();
@@ -367,6 +495,7 @@
       else toastStatus('请先完成选区变换，再保存草稿');
       return;
     }
+    if (!withinSurfaceBudget()) { state.dirty = true; setStatus('草稿超过本机内存保护上限'); return; }
     if (state.savePromise) { state.saveRequested = true; if (!quiet) setStatus('正在保存…'); return state.savePromise; }
     if (state.saveTimer) { clearTimeout(state.saveTimer); state.saveTimer = null; }
     state.savePromise = (async () => {
@@ -376,7 +505,7 @@
         do {
           state.saveRequested = false;
           const revision = state.revision, layers = [];
-          for (const layer of state.layers) layers.push({ id: layer.id, name: layer.name, groupId: layer.groupId || null, opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode, adjustments: normalizeAdjustments(layer.adjustments), image: layer.canvas.toDataURL('image/png') });
+          for (const layer of state.layers) layers.push({ id: layer.id, name: layer.name, groupId: layer.groupId || null, opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode, adjustments: normalizeAdjustments(layer.adjustments), maskEnabled: layer.maskEnabled, mask: layer.maskCanvas?.toDataURL('image/png') || null, image: layer.canvas.toDataURL('image/png') });
           const record = { id: 'active-work', title: els.project.value || '未命名作品', width: W, height: H, layers, groups: state.groups.map(group => ({ ...group })), activeId: state.activeId, frames: state.frames, frameIndex: state.frameIndex, animLayerId: state.animLayerId, fps: Number($('fpsSelect').value), color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode, stabilization: state.stabilization, pressureSensitivity: state.pressureSensitivity, liquifyRadius: state.liquifyRadius, liquifyStrength: state.liquifyStrength, symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers, updated: Date.now() };
           await new Promise((resolve, reject) => { const tx = state.db.transaction('works', 'readwrite'); tx.objectStore('works').put(record); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
           if (state.revision !== revision) state.saveRequested = true;
@@ -416,13 +545,24 @@
   }
   async function applyCanvasDimensions(width, height, preserve = true) {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width < 64 || height < 64 || width > 4096 || height > 4096) { toastStatus('尺寸须在 64–4096 像素之间'); return false; }
-    if (width * height * (state.layers.length + state.frames.length) > 40_000_000) { toastStatus('当前图层或动画帧较多，请减小画布尺寸'); return false; }
+    const surfaceCount = documentSurfaceCount(state.layers, state.frames.length);
+    if (!withinSurfaceBudget(width, height, surfaceCount)) { toastStatus('当前图层、蒙版、合成缓存或动画帧较多，请减小画布尺寸'); return false; }
     if (width === W && height === H) { $('canvasSizeDialog').close(); return true; }
     const oldWidth = W, oldHeight = H;
+    state.layers.forEach(releaseRenderCanvas);
     for (const layer of state.layers) {
       const copy = document.createElement('canvas'); copy.width = oldWidth; copy.height = oldHeight; copy.getContext('2d').drawImage(layer.canvas, 0, 0);
       layer.canvas.width = width; layer.canvas.height = height; layer.ctx = layer.canvas.getContext('2d', { willReadFrequently: true });
       if (preserve) layer.ctx.drawImage(copy, Math.round((width - oldWidth) / 2), Math.round((height - oldHeight) / 2));
+      copy.width = 0; copy.height = 0;
+      if (layer.maskCanvas) {
+        const maskCopy = document.createElement('canvas'); maskCopy.width = oldWidth; maskCopy.height = oldHeight; maskCopy.getContext('2d').drawImage(layer.maskCanvas, 0, 0);
+        layer.maskCanvas.width = width; layer.maskCanvas.height = height;
+        const maskCtx = layer.maskCanvas.getContext('2d', { willReadFrequently: true });
+        if (preserve) maskCtx.drawImage(maskCopy, Math.round((width - oldWidth) / 2), Math.round((height - oldHeight) / 2));
+        else { maskCtx.fillStyle = '#fff'; maskCtx.fillRect(0, 0, width, height); }
+        maskCopy.width = 0; maskCopy.height = 0;
+      }
       layer.undo.length = 0; layer.redo.length = 0;
     }
     setBackingDimensions(width, height);
@@ -446,13 +586,21 @@
       const record = await new Promise((resolve, reject) => { const req = state.db.transaction('works', 'readonly').objectStore('works').get('active-work'); req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
       if (!record || !record.layers?.length) return;
       const savedWidth = Number(record.width) || 1200, savedHeight = Number(record.height) || 900;
-      if (savedWidth >= 64 && savedHeight >= 64 && savedWidth <= 4096 && savedHeight <= 4096) setBackingDimensions(savedWidth, savedHeight);
-      state.layers.forEach(layer => layer.canvas.remove()); state.layers = []; state.groups = Array.isArray(record.groups) ? record.groups.filter(group => group && typeof group.id === 'string').slice(0, 40).map(group => ({ id: group.id, name: String(group.name || '图层组').slice(0, 24), visible: group.visible !== false, collapsed: Boolean(group.collapsed) })) : [];
+      const validSavedDimensions = savedWidth >= 64 && savedHeight >= 64 && savedWidth <= 4096 && savedHeight <= 4096;
+      const targetWidth = validSavedDimensions ? savedWidth : W, targetHeight = validSavedDimensions ? savedHeight : H;
+      const draftFrames = Array.isArray(record.frames) ? record.frames : [];
+      const draftMasks = record.layers.filter(meta => typeof meta.mask === 'string' && meta.mask.startsWith('data:image/'));
+      const draftCaches = draftMasks.filter(meta => meta.maskEnabled !== false).length;
+      const draftSurfaces = record.layers.length + draftFrames.length + draftMasks.length + draftCaches;
+      if (!withinSurfaceBudget(targetWidth, targetHeight, draftSurfaces)) { setStatus('本机草稿超过内存保护上限，未载入'); return; }
+      if (validSavedDimensions) setBackingDimensions(savedWidth, savedHeight);
+      state.layers.forEach(layer => { layer.canvas.remove(); releaseRenderCanvas(layer); }); state.layers = []; state.editingMask = false; state.groups = Array.isArray(record.groups) ? record.groups.filter(group => group && typeof group.id === 'string').slice(0, 40).map(group => ({ id: group.id, name: String(group.name || '图层组').slice(0, 24), visible: group.visible !== false, collapsed: Boolean(group.collapsed) })) : [];
       for (const meta of record.layers) {
         const layer = makeLayer(meta.name || '图层'); layer.id = meta.id; layer.opacity = meta.opacity ?? 1; layer.visible = meta.visible !== false;
-        layer.groupId = state.groups.some(group => group.id === meta.groupId) ? meta.groupId : null; layer.blendMode = BLEND_MODES.includes(meta.blendMode) ? meta.blendMode : 'source-over'; layer.adjustments = normalizeAdjustments(meta.adjustments);
+        layer.groupId = state.groups.some(group => group.id === meta.groupId) ? meta.groupId : null; layer.blendMode = BLEND_MODES.includes(meta.blendMode) ? meta.blendMode : 'source-over'; layer.adjustments = normalizeAdjustments(meta.adjustments); layer.maskEnabled = meta.maskEnabled !== false;
         if (typeof meta.image === 'string') await loadDataUrlToCanvas(meta.image, layer.canvas);
         else await loadBlobToCanvas(meta.blob, layer.canvas);
+        if (typeof meta.mask === 'string' && meta.mask.startsWith('data:image/')) { layer.maskCanvas = document.createElement('canvas'); layer.maskCanvas.width = W; layer.maskCanvas.height = H; await loadDataUrlToCanvas(meta.mask, layer.maskCanvas); }
         state.layers.push(layer);
       }
       state.activeId = state.layers.some(layer => layer.id === record.activeId) ? record.activeId : state.layers[state.layers.length - 1].id;
@@ -478,7 +626,7 @@
     const vw = Math.max(100, els.viewport.clientWidth), vh = Math.max(100, els.viewport.clientHeight);
     state.baseW = Math.max(240, Math.min(vw - 40, (vh - 50) * W / H, 960)); state.baseH = state.baseW * H / W;
     els.artboard.style.width = `${state.baseW}px`; els.artboard.style.height = `${state.baseH}px`;
-    state.layers.forEach(layer => { layer.canvas.style.filter = layerFilter(layer.adjustments, state.baseW / W); });
+    state.layers.forEach(layer => { layerDisplayCanvas(layer).style.filter = layerFilter(layer.adjustments, state.baseW / W); });
     if (fitToScreen.resetView) { state.zoom = 1; state.panX = 0; state.panY = 0; fitToScreen.resetView = false; }
     applyView();
   }
@@ -517,7 +665,7 @@
     const follow = 1 - amount / 100 * .65;
     return { x: drawing.current.x + (point.x - drawing.current.x) * follow, y: drawing.current.y + (point.y - drawing.current.y) * follow };
   }
-  function drawSegment(ctx, a, b, tool, pressure = null) {
+  function drawSegment(ctx, a, b, tool, pressure = null, maskMode = false) {
     const response = pressureResponse(pressure);
     const pixel = state.pixelMode || state.brushPreset === 'pixel';
     let width = state.size;
@@ -530,9 +678,10 @@
     a = snap(a); b = snap(b);
     const presetOpacity = { pencil: .62, marker: .72, airbrush: .32 }[state.brushPreset] || 1;
     ctx.save(); ctx.globalAlpha = (tool === 'eraser' ? state.opacity : state.opacity * presetOpacity) * (response === null ? 1 : .55 + response * .45);
-    ctx.globalCompositeOperation = tool === 'eraser' ? 'destination-out' : 'source-over';
-    ctx.strokeStyle = state.color; ctx.fillStyle = state.color; ctx.lineWidth = width; ctx.lineCap = pixel ? 'square' : 'round'; ctx.lineJoin = pixel ? 'bevel' : 'round';
-    if (!pixel && tool !== 'eraser' && ['soft', 'airbrush'].includes(state.brushPreset)) { ctx.shadowColor = state.color; ctx.shadowBlur = Math.min(width * (state.brushPreset === 'airbrush' ? .65 : .14), state.brushPreset === 'airbrush' ? 40 : 14); }
+    ctx.globalCompositeOperation = maskMode ? ((tool === 'eraser' || state.maskPaintValue === 0) ? 'destination-out' : 'source-over') : (tool === 'eraser' ? 'destination-out' : 'source-over');
+    const paintColor = maskMode ? '#fff' : state.color;
+    ctx.strokeStyle = paintColor; ctx.fillStyle = paintColor; ctx.lineWidth = width; ctx.lineCap = pixel ? 'square' : 'round'; ctx.lineJoin = pixel ? 'bevel' : 'round';
+    if (!pixel && tool !== 'eraser' && ['soft', 'airbrush'].includes(state.brushPreset)) { ctx.shadowColor = paintColor; ctx.shadowBlur = Math.min(width * (state.brushPreset === 'airbrush' ? .65 : .14), state.brushPreset === 'airbrush' ? 40 : 14); }
     if (a.x === b.x && a.y === b.y && pixel) { ctx.fillRect(a.x - width / 2, a.y - width / 2, width, width); }
     else if (a.x === b.x && a.y === b.y) { ctx.beginPath(); ctx.arc(a.x, a.y, Math.max(.5, width / 2), 0, Math.PI * 2); ctx.fill(); }
     else { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
@@ -826,8 +975,13 @@
       state.drawing = { id: event.pointerId, start: point, tool: 'select' }; paintSelection(point, point); return;
     }
     if (['line', 'rect', 'ellipse'].includes(state.tool)) { pushUndo(layer); state.drawing = { id: event.pointerId, start: point, current: point, tool: state.tool }; drawShape(els.overlay.getContext('2d'), state.tool, point, point, true); return; }
-    pushUndo(layer); const pressure = pointerPressure(event); state.drawing = { id: event.pointerId, current: point, currentPressure: pressure, stabilization: state.stabilization, tool: state.tool };
-    withSymmetry(layer.ctx, () => drawSegment(layer.ctx, point, point, state.tool, pressure));
+    const maskMode = state.editingMask && ['brush', 'eraser'].includes(state.tool);
+    if (maskMode && !layer.maskCanvas) { toastStatus('当前图层没有蒙版'); state.editingMask = false; return; }
+    const targetCtx = maskMode ? layer.maskCanvas.getContext('2d', { willReadFrequently: true }) : layer.ctx;
+    const history = pushUndo(layer, maskMode ? 'mask' : 'pixels'); if (!history) return;
+    const pressure = pointerPressure(event); state.drawing = { id: event.pointerId, current: point, currentPressure: pressure, stabilization: state.stabilization, tool: state.tool, layer, mask: maskMode };
+    withSymmetry(targetCtx, () => drawSegment(targetCtx, point, point, state.tool, pressure, maskMode));
+    if (maskMode && layer.maskEnabled) layerDisplayCanvas(layer);
   }
   function moveOperation(event) {
     const point = pointFromEvent(event);
@@ -849,16 +1003,18 @@
     if (drawing.tool === 'transform') { updateSelectionTransform(point); return; }
     if (drawing.tool === 'liquify') { moveLiquifyDrawing(drawing, point); updateLiquifyCursor(point); return; }
     if (['line', 'rect', 'ellipse'].includes(drawing.tool)) { drawing.current = constrainedShapeEnd(drawing.start, point, drawing.tool, event.shiftKey); clearOverlay(); drawShape(els.overlay.getContext('2d'), drawing.tool, drawing.start, drawing.current, true); return; }
-    const layer = activeLayer(); if (!layer) return;
+    const layer = drawing.layer || activeLayer(); if (!layer) return;
     const pressure = pointerPressure(event), segmentPressure = pressureBetween(drawing.currentPressure ?? null, pressure);
     const strokePoint = stabilizedPoint(drawing, point);
-    withSymmetry(layer.ctx, () => drawSegment(layer.ctx, drawing.current, strokePoint, drawing.tool, segmentPressure)); drawing.current = strokePoint; drawing.currentPressure = pressure;
+    const targetCtx = drawing.mask ? layer.maskCanvas.getContext('2d', { willReadFrequently: true }) : layer.ctx;
+    withSymmetry(targetCtx, () => drawSegment(targetCtx, drawing.current, strokePoint, drawing.tool, segmentPressure, drawing.mask)); drawing.current = strokePoint; drawing.currentPressure = pressure;
+    if (drawing.mask && layer.maskEnabled) layerDisplayCanvas(layer);
   }
   function finishOperation(event) {
     if (state.pointers.size >= 2) { state.gesture = null; state.pointers.delete(event.pointerId); return; }
     if (state.panDrag?.id === event.pointerId) { state.panDrag = null; els.viewport.style.cursor = state.tool === 'pan' ? 'grab' : 'crosshair'; return; }
     const drawing = state.drawing; if (!drawing || drawing.id !== event.pointerId) { state.pointers.delete(event.pointerId); return; }
-    const point = pointFromEvent(event), layer = activeLayer();
+    const point = pointFromEvent(event), layer = drawing.layer || activeLayer();
     if (['line', 'rect', 'ellipse'].includes(drawing.tool)) { const end = constrainedShapeEnd(drawing.start, point, drawing.tool, event.shiftKey); clearOverlay(); drawShape(layer.ctx, drawing.tool, drawing.start, end, false); onContentChanged(layer); }
     else if (drawing.tool === 'lasso') { if (drawing.points.length >= 3) commitPathSelection(drawing.points); else cancelSelection(); }
     else if (drawing.tool === 'polygonPoint') { drawPolygonPreview(); }
@@ -871,21 +1027,22 @@
     else if (drawing.tool === 'liquify') finishLiquifyDrawing(drawing, point);
     else if (['brush', 'eraser'].includes(drawing.tool)) {
       const pressure = pointerPressure(event), segmentPressure = pressureBetween(drawing.currentPressure ?? null, pressure);
-      if (Math.hypot(point.x - drawing.current.x, point.y - drawing.current.y) > .1) withSymmetry(layer.ctx, () => drawSegment(layer.ctx, drawing.current, point, drawing.tool, segmentPressure));
-      onContentChanged(layer);
+      const targetCtx = drawing.mask ? layer.maskCanvas.getContext('2d', { willReadFrequently: true }) : layer.ctx;
+      if (Math.hypot(point.x - drawing.current.x, point.y - drawing.current.y) > .1) withSymmetry(targetCtx, () => drawSegment(targetCtx, drawing.current, point, drawing.tool, segmentPressure, drawing.mask));
+      onContentChanged(layer, drawing.mask ? 'mask' : 'pixels');
     }
     state.drawing = null; state.pointers.delete(event.pointerId);
   }
   function finishDrawingForGesture() {
     const drawing = state.drawing; if (!drawing) return;
-    const layer = activeLayer();
+    const layer = drawing.layer || activeLayer();
     if (['line', 'rect', 'ellipse'].includes(drawing.tool) && layer) {
       clearOverlay(); drawShape(layer.ctx, drawing.tool, drawing.start, drawing.current || drawing.start, false); onContentChanged(layer);
     } else if (drawing.tool === 'transform') commitSelectionTransform();
     else if (drawing.tool === 'liquify') finishLiquifyDrawing(drawing);
     else if (drawing.tool === 'lasso') commitPathSelection(drawing.points);
     else if (drawing.tool === 'polygonPoint') drawPolygonPreview();
-    else if (['brush', 'eraser'].includes(drawing.tool) && layer) onContentChanged(layer);
+    else if (['brush', 'eraser'].includes(drawing.tool) && layer) onContentChanged(layer, drawing.mask ? 'mask' : 'pixels');
     state.drawing = null;
   }
   els.viewport.addEventListener('pointerdown', event => {
@@ -973,13 +1130,15 @@
       if (!isLayerVisible(layer)) return;
       ctx.globalAlpha = layer.opacity;
       ctx.globalCompositeOperation = BLEND_MODES.includes(layer.blendMode) ? layer.blendMode : 'source-over';
-      const source = frameOverride && layer.id === overrideLayerId ? frameOverride : layer.canvas;
+      const originalSource = frameOverride && layer.id === overrideLayerId ? frameOverride : layer.canvas;
+      const source = layerSourceWithMask(layer, originalSource);
       if (canvasFilterSupported) { ctx.filter = layerFilter(layer.adjustments); ctx.drawImage(source, 0, 0); }
       else ctx.drawImage(softwareFilter(source, layer.adjustments), 0, 0);
     });
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.filter = 'none'; return canvas;
   }
   function exportPng() {
+    if (!withinSurfaceBudget(W, H, maskSurfaceCount() + 1)) return toastStatus('PNG 合成预览会超过内存保护上限，请减少图层或缩小画布');
     compositeCanvas().toBlob(blob => {
       if (!blob) return toastStatus('导出失败');
       const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `${(els.project.value || '墨屿作品').replace(/[\\/:*?"<>|]/g, '_')}.png`; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1500); toastStatus('PNG 已导出');
@@ -1012,6 +1171,7 @@
     if (state.frameBusy) { toastStatus('动画帧正在切换，请稍后再试'); return; }
     if (state.frames.length < 2) { toastStatus('至少添加两帧才能导出 GIF'); return; }
     if (W * H * state.frames.length > 6_000_000) { toastStatus('GIF 导出像素总量上限为 600 万，请减少帧数或画布尺寸'); return; }
+    if (!withinSurfaceBudget(W, H, maskSurfaceCount() + 2)) { toastStatus('GIF 临时合成画布会超过内存保护上限，请减少图层或帧数'); return; }
     const button = $('exportGifBtn'); button.disabled = true; toastStatus('正在编码 GIF…');
     try {
       saveFrameCurrent();
@@ -1055,21 +1215,21 @@
       link.href = url; link.download = `${(els.project.value || '墨屿作品').replace(/[\\/:*?"<>|]/g, '_')}.gif`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 3000);
       toastStatus('GIF 已导出');
     } catch (err) { console.warn('GIF 导出失败', err); toastStatus('GIF 导出失败，请减少画布尺寸或帧数'); }
-    finally { button.disabled = false; }
+    finally { renderLayers(); button.disabled = false; }
   }
   function exportProject() {
     try {
-      if ((state.layers.length + state.frames.length) * W * H > 40_000_000) return toastStatus('工程像素总量超过导出上限，请减少图层或帧数');
+      if (maskSurfaceCount() * W * H > 40_000_000) return toastStatus('工程像素总量超过导出上限，请减少图层、蒙版或帧数');
       saveFrameCurrent();
       const project = {
-        format: 'moyu-artboard', version: 2, title: els.project.value || '未命名作品', width: W, height: H,
+        format: 'moyu-artboard', version: 3, title: els.project.value || '未命名作品', width: W, height: H,
         color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode,
         stabilization: state.stabilization, pressureSensitivity: state.pressureSensitivity,
         liquifyRadius: state.liquifyRadius, liquifyStrength: state.liquifyStrength,
         symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers,
         activeId: state.activeId, animLayerId: state.animLayerId, frameIndex: state.frameIndex, fps: Number($('fpsSelect').value),
         groups: state.groups.map(group => ({ ...group })),
-        layers: state.layers.map(layer => ({ id: layer.id, name: layer.name, groupId: layer.groupId || null, opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode, adjustments: normalizeAdjustments(layer.adjustments), image: layer.canvas.toDataURL('image/png') })),
+        layers: state.layers.map(layer => ({ id: layer.id, name: layer.name, groupId: layer.groupId || null, opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode, adjustments: normalizeAdjustments(layer.adjustments), maskEnabled: layer.maskEnabled, mask: layer.maskCanvas?.toDataURL('image/png') || null, image: layer.canvas.toDataURL('image/png') })),
         frames: state.frames.map(frame => ({ src: frame.src })), exportedAt: new Date().toISOString(),
       };
       const blob = new Blob([JSON.stringify(project)], { type: 'application/json' });
@@ -1080,6 +1240,7 @@
   }
   function psdName() { return (els.project.value || '墨屿作品').replace(/[\\/:*?"<>|]/g, '_'); }
   function exportPsdFallback(reason) {
+    if (!withinSurfaceBudget(W, H, maskSurfaceCount() + 1)) { toastStatus(`PSD 无法写入：${reason}。合成 PNG 也超过内存保护上限，请减少图层或缩小画布。`, 9000); return; }
     try {
       compositeCanvas().toBlob(blob => {
         if (!blob) { toastStatus(`PSD 无法写入：${reason}。请先用“导出 PNG”保存合成图。`, 9000); return; }
@@ -1092,8 +1253,9 @@
   function rasterizeLayerForPsd(layer) {
     const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
     const ctx = canvas.getContext('2d');
-    if (canvasFilterSupported) { ctx.filter = layerFilter(layer.adjustments); ctx.drawImage(layer.canvas, 0, 0); ctx.filter = 'none'; }
-    else ctx.drawImage(softwareFilter(layer.canvas, layer.adjustments), 0, 0);
+    const source = layerSourceWithMask(layer, layer.canvas);
+    if (canvasFilterSupported) { ctx.filter = layerFilter(layer.adjustments); ctx.drawImage(source, 0, 0); ctx.filter = 'none'; }
+    else ctx.drawImage(softwareFilter(source, layer.adjustments), 0, 0);
     return canvas;
   }
   function exportPsd() {
@@ -1102,8 +1264,11 @@
       const a = normalizeAdjustments(layer.adjustments);
       return a.brightness !== 100 || a.contrast !== 100 || a.saturation !== 100 || a.hue !== 0 || a.blur !== 0;
     });
-    const needsComposite = animated || adjusted;
-    if ((state.layers.length + (needsComposite ? 1 : 0)) * W * H > 40_000_000) return exportPsdFallback('图层总像素超过安全上限');
+    const masks = state.layers.some(layer => layer.maskCanvas);
+    const needsComposite = animated || adjusted || masks;
+    const maskCount = state.layers.filter(layer => layer.maskCanvas).length;
+    const renderCacheCount = state.layers.filter(layer => layer.maskCanvas && layer.maskEnabled).length;
+    if (!withinSurfaceBudget(W, H, state.layers.length + maskCount + renderCacheCount + (needsComposite ? 1 : 0))) return exportPsdFallback('图层蒙版、合成缓存与预览总像素超过安全上限');
     try {
       saveFrameCurrent();
       const layerNode = layer => ({
@@ -1122,6 +1287,7 @@
       const notes = [];
       if (animated) notes.push('PSD 不保存动画帧，仅导出当前帧');
       if (adjusted) notes.push('非破坏性调整已栅格化');
+      if (masks) notes.push('图层蒙版已栅格化，PSD 中不可继续编辑');
       if (needsComposite) notes.push('已附隐藏的合成预览备份层');
       toastStatus(notes.length ? `PSD 已导出；${notes.join('；')}。` : 'PSD 已导出：普通像素图层、图层组和基础混合模式已保留。', 8500);
     } catch (err) { console.warn('PSD 导出失败', err); exportPsdFallback(err?.message || '当前文档包含无法写入的内容'); }
@@ -1175,7 +1341,7 @@
       const groups = [], layers = [], createLayer = (name, id, groupId, meta, sourceCanvas = null) => {
         const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height; canvas.className = 'layer-canvas'; canvas.setAttribute('aria-hidden', 'true');
         if (sourceCanvas) canvas.getContext('2d', { willReadFrequently: true }).drawImage(sourceCanvas, Number(meta?.left) || 0, Number(meta?.top) || 0);
-        return { id, name: String(name || `图层 ${layers.length + 1}`).slice(0, 80), groupId, canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: meta?.hidden !== true, opacity: Math.max(0, Math.min(1, Number(meta?.opacity ?? 1))), blendMode: PSD_BLEND_TO_APP[meta?.blendMode || 'normal'] || 'source-over', adjustments: defaultAdjustments(), undo: [], redo: [] };
+        return { id, name: String(name || `图层 ${layers.length + 1}`).slice(0, 80), groupId, canvas, renderCanvas: null, maskCanvas: null, maskEnabled: true, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: meta?.hidden !== true, opacity: Math.max(0, Math.min(1, Number(meta?.opacity ?? 1))), blendMode: PSD_BLEND_TO_APP[meta?.blendMode || 'normal'] || 'source-over', adjustments: defaultAdjustments(), undo: [], redo: [] };
       };
       if (issues.length) layers.push(createLayer('PSD 合成预览（已展平）', `psd-flat-${Date.now()}`, null, {}, psd.canvas));
       else {
@@ -1198,8 +1364,8 @@
       if (state.savePromise) await state.savePromise;
       if (state.playing) stopPlayback();
       const previousLayers = state.layers;
-      setBackingDimensions(width, height); previousLayers.forEach(layer => layer.canvas.remove());
-      state.layers = layers; state.groups = groups; clearHistory(); state.activeId = layers[layers.length - 1].id;
+      setBackingDimensions(width, height); previousLayers.forEach(layer => { layer.canvas.remove(); releaseRenderCanvas(layer); });
+      state.layers = layers; state.groups = groups; clearHistory(); state.activeId = layers[layers.length - 1].id; state.editingMask = false;
       state.frames = []; state.frameIndex = 0; state.animLayerId = null; $('fpsSelect').value = '4';
       els.project.value = String(file.name.replace(/\.psd$/i, '') || 'PSD 导入').slice(0, 40);
       cancelSelection(); renderLayers(); renderLayerList(); updateHistoryButtons(); renderFrames(); renderOnion(); updateToolStatus();
@@ -1212,13 +1378,17 @@
     if (file.size > 80 * 1024 * 1024) { toastStatus('工程文件超过 80 MB，无法在此浏览器打开'); return; }
     try {
       const project = JSON.parse(await file.text());
-      if (project.format !== 'moyu-artboard' || ![1, 2].includes(project.version)) throw new Error('这不是受支持的墨屿工程文件');
+      if (project.format !== 'moyu-artboard' || ![1, 2, 3].includes(project.version)) throw new Error('这不是受支持的墨屿工程文件');
       const width = Number(project.width), height = Number(project.height);
       if (!Number.isInteger(width) || !Number.isInteger(height) || width < 64 || height < 64 || width > 4096 || height > 4096) throw new Error('工程画布尺寸无效');
       if (!Array.isArray(project.layers) || !project.layers.length || project.layers.length > 40) throw new Error('工程图层数量无效（最多支持 40 层）');
       if (!Array.isArray(project.frames) || project.frames.length > 100) throw new Error('工程动画帧数量无效（最多支持 100 帧）');
-      if (width * height * (project.layers.length + project.frames.length) > 40_000_000) throw new Error('工程总像素量超过安全上限，请先减少图层、动画帧或画布尺寸');
+      const maskCount = project.layers.filter(layer => typeof layer.mask === 'string').length;
+      const renderCacheCount = project.layers.filter(layer => typeof layer.mask === 'string' && layer.maskEnabled !== false).length;
+      const importedSurfaceCount = project.layers.length + project.frames.length + maskCount + renderCacheCount;
+      if (!withinSurfaceBudget(width, height, importedSurfaceCount)) throw new Error('工程总像素量超过安全上限，请先减少图层、蒙版、合成缓存、动画帧或画布尺寸');
       if (!project.layers.every(layer => typeof layer.image === 'string' && layer.image.startsWith('data:image/'))) throw new Error('工程中有图层图像缺失');
+      if (!project.layers.every(layer => layer.mask == null || (typeof layer.mask === 'string' && layer.mask.startsWith('data:image/')))) throw new Error('工程中的图层蒙版数据无效');
       if (!project.frames.every(frame => typeof frame.src === 'string' && frame.src.startsWith('data:image/'))) throw new Error('工程中有动画帧图像缺失');
       if (!window.confirm('打开工程会替换当前画布内容。建议先导出当前工程备份。继续打开吗？')) return;
       if (state.savePromise) await state.savePromise;
@@ -1229,11 +1399,13 @@
         const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
         canvas.className = 'layer-canvas'; canvas.setAttribute('aria-hidden', 'true');
         await loadDataUrlToCanvas(meta.image, canvas, width, height);
-        layers.push({ id: String(meta.id || `layer-import-${Date.now()}-${layers.length}`), name: String(meta.name || `图层 ${layers.length + 1}`).slice(0, 24), groupId: groups.some(group => group.id === meta.groupId) ? meta.groupId : null, canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: meta.visible !== false, opacity: Math.max(0, Math.min(1, Number(meta.opacity ?? 1))), blendMode: BLEND_MODES.includes(meta.blendMode) ? meta.blendMode : 'source-over', adjustments: normalizeAdjustments(meta.adjustments), undo: [], redo: [] });
+        const layer = { id: String(meta.id || `layer-import-${Date.now()}-${layers.length}`), name: String(meta.name || `图层 ${layers.length + 1}`).slice(0, 24), groupId: groups.some(group => group.id === meta.groupId) ? meta.groupId : null, canvas, renderCanvas: null, maskCanvas: null, maskEnabled: meta.maskEnabled !== false, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: meta.visible !== false, opacity: Math.max(0, Math.min(1, Number(meta.opacity ?? 1))), blendMode: BLEND_MODES.includes(meta.blendMode) ? meta.blendMode : 'source-over', adjustments: normalizeAdjustments(meta.adjustments), undo: [], redo: [] };
+        if (typeof meta.mask === 'string') { layer.maskCanvas = document.createElement('canvas'); layer.maskCanvas.width = width; layer.maskCanvas.height = height; await loadDataUrlToCanvas(meta.mask, layer.maskCanvas, width, height); }
+        layers.push(layer);
       }
       const previousLayers = state.layers;
       setBackingDimensions(width, height);
-      previousLayers.forEach(layer => layer.canvas.remove()); state.layers = layers; state.groups = groups; clearHistory();
+      previousLayers.forEach(layer => { layer.canvas.remove(); releaseRenderCanvas(layer); }); state.layers = layers; state.groups = groups; clearHistory(); state.editingMask = false;
       state.activeId = layers.some(layer => layer.id === project.activeId) ? project.activeId : layers[layers.length - 1].id;
       state.animLayerId = layers.some(layer => layer.id === project.animLayerId) ? project.animLayerId : null;
       state.frames = project.frames.map(frame => ({ src: frame.src }));
@@ -1265,7 +1437,9 @@
     if (!file || !file.type.startsWith('image/')) return;
     const url = URL.createObjectURL(file), img = new Image();
     img.onload = () => {
-      const layer = addLayer(file.name.replace(/\.[^.]+$/, '').slice(0, 20) || '导入图片'); pushUndo(layer);
+      const layer = addLayer(file.name.replace(/\.[^.]+$/, '').slice(0, 20) || '导入图片');
+      if (!layer) { URL.revokeObjectURL(url); return; }
+      pushUndo(layer);
       const scale = Math.min((W * .88) / img.width, (H * .88) / img.height, 1); const w = img.width * scale, h = img.height * scale;
       layer.ctx.drawImage(img, (W - w) / 2, (H - h) / 2, w, h); URL.revokeObjectURL(url); onContentChanged(layer); toastStatus('图片已导入为新图层');
     };
@@ -1295,6 +1469,7 @@
   }
   async function startTimeline() {
     if (state.frames.length) return;
+    if ((maskSurfaceCount() + 1) * W * H > 40_000_000) { toastStatus('当前分辨率下无法再创建动画帧，请减小画布或减少图层/蒙版'); return; }
     state.animLayerId = activeLayer().id; state.frameIndex = 0; state.frames = [{ src: activeLayer().canvas.toDataURL('image/png') }];
     renderFrames(); renderOnion(); scheduleSave();
   }
@@ -1312,7 +1487,8 @@
     finally { state.frameBusy = false; }
   }
   async function addFrame(duplicate = false) {
-    if ((state.layers.length + Math.max(1, state.frames.length) + 1) * W * H > 40_000_000) { toastStatus('当前分辨率下动画帧数量已达内存保护上限'); return; }
+    const extraFrames = state.frames.length ? 1 : 2;
+    if ((maskSurfaceCount() + extraFrames) * W * H > 40_000_000) { toastStatus('当前分辨率下动画帧数量已达内存保护上限'); return; }
     await startTimeline(); const layer = findLayer(state.animLayerId); if (!layer) return;
     state.frames[state.frameIndex].src = layer.canvas.toDataURL('image/png');
     const src = duplicate ? state.frames[state.frameIndex].src : blankCanvasDataUrl();
@@ -1329,7 +1505,7 @@
   }
   function togglePlayback() {
     if (state.playing) { clearInterval(state.playTimer); state.playTimer = null; state.playing = false; els.play.textContent = '▶ 预览'; return; }
-    if (!state.frames.length) { startTimeline().then(() => togglePlayback()); return; }
+    if (!state.frames.length) { startTimeline().then(() => { if (state.frames.length) togglePlayback(); }); return; }
     if (state.frames.length < 2) { toastStatus('至少添加两帧才能预览'); return; }
     state.playing = true; els.play.textContent = 'Ⅱ 停止'; const ms = 1000 / Number($('fpsSelect').value || 4);
     state.playTimer = setInterval(() => { if (!state.frameBusy) switchFrame((state.frameIndex + 1) % state.frames.length, true); }, ms);
@@ -1354,6 +1530,9 @@
   $('fillTolerance').addEventListener('input', event => { state.fillTolerance = Number(event.target.value); $('fillToleranceValue').textContent = String(state.fillTolerance); scheduleSave(); });
   $('sampleAllLayers').addEventListener('change', event => { state.sampleAllLayers = event.target.checked; scheduleSave(); });
   $('addLayer').addEventListener('click', () => addLayer()); $('addGroup').addEventListener('click', createGroup); $('deleteLayer').addEventListener('click', deleteLayer); $('duplicateLayer').addEventListener('click', duplicateLayer); $('mergeDownLayer').addEventListener('click', mergeDownLayer);
+  $('addMaskBtn').addEventListener('click', addLayerMask); $('editMaskBtn').addEventListener('click', () => setMaskEditing(!state.editingMask));
+  $('maskHideBtn').addEventListener('click', () => { state.maskPaintValue = 0; updateMaskControls(); }); $('maskShowBtn').addEventListener('click', () => { state.maskPaintValue = 255; updateMaskControls(); });
+  $('invertMaskBtn').addEventListener('click', invertLayerMask); $('toggleMaskBtn').addEventListener('click', toggleLayerMask); $('removeMaskBtn').addEventListener('click', removeLayerMask);
   $('applyLayerGroup').addEventListener('click', () => moveLayerToGroup(activeLayer(), $('layerGroupTarget').value));
   $('ungroupLayer').addEventListener('click', () => moveLayerToGroup(activeLayer(), null));
   els.layerOpacity.addEventListener('input', () => { const layer = activeLayer(); if (!layer) return; layer.opacity = Number(els.layerOpacity.value) / 100; els.layerOpacityValue.textContent = `${els.layerOpacity.value}%`; renderLayers(); scheduleSave(); });
