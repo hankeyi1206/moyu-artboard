@@ -96,3 +96,10 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{ou
 .layer-footer button{font-size:8px;white-space:nowrap}
 .pressure-note{margin:-4px 0 3px;color:#a1aaa4;font-size:8px;line-height:1.5}
 @media(max-width:420px){.layer-group-tools{gap:3px}.layer-group-tools button{padding:5px 4px;font-size:7px}.layer-footer button{font-size:7px}}
+
+.liquify-note{margin:0;color:#96a29a;font-size:8px;line-height:1.6}
+.liquify-section .slider-label{margin:8px 0 12px}
+.liquify-cursor{position:absolute;z-index:40;border:1px solid rgba(35,109,96,.88);border-radius:50%;background:rgba(35,109,96,.07);box-shadow:0 0 0 1px rgba(255,255,255,.85);pointer-events:none;transform:translate(-50%,-50%)}
+.liquify-cursor[hidden]{display:none}
+.liquify-cursor::after{content:"";position:absolute;left:50%;top:50%;width:3px;height:3px;border-radius:50%;background:var(--teal);transform:translate(-50%,-50%)}
+@media(max-width:820px){.liquify-note{font-size:9px}}

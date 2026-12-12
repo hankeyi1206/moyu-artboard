@@ -13,10 +13,11 @@
     brushPreview: $('brushPreview'), brushPreviewLabel: $('brushPreviewLabel'), presets: $('brushPresets'),
     layerList: $('layerList'), layerCount: $('layerCount'), layerOpacity: $('layerOpacitySlider'), layerOpacityValue: $('layerOpacityValue'),
     timeline: $('timeline'), frames: $('framesList'), play: $('playBtn'), onionBtn: $('onionBtn'), dialog: $('helpDialog'), dimensions: $('dimensionLabel'),
-    inspector: $('inspector'),
+    inspector: $('inspector'), liquifyCursor: $('liquifyCursor'),
   };
   const state = {
     tool: 'brush', color: '#236d60', size: 18, opacity: .85, brushPreset: 'soft', pixelMode: false,
+    liquifyRadius: 64, liquifyStrength: 35, liquifyCursorPoint: null,
     symmetry: false, shapeStyle: 'stroke', fillTolerance: 30, sampleAllLayers: false,
     zoom: 1, panX: 0, panY: 0, baseW: 700, baseH: 525,
     layers: [], groups: [], activeId: null, selectedRect: null, selectionPoints: null, selectionTransform: null, polygonPoints: null, drawing: null, panDrag: null, pointers: new Map(),
@@ -199,15 +200,16 @@
     $('brushPresetBtn').textContent = `${label} ▾`;
   }
   function updateToolStatus() {
-    const toolNames = {brush:'画笔',eraser:'橡皮擦',line:'直线',rect:'矩形',ellipse:'椭圆',fill:'油漆桶',select:'矩形选区',lasso:'自由套索',polygon:'多边形套索',eyedrop:'吸管',pan:'移动画布'};
+    const toolNames = {brush:'画笔',eraser:'橡皮擦',line:'直线',rect:'矩形',ellipse:'椭圆',fill:'油漆桶',select:'矩形选区',lasso:'自由套索',polygon:'多边形套索',liquify:'液化位移笔',eyedrop:'吸管',pan:'移动画布'};
     const presetNames = {soft:'柔边',pencil:'铅笔',marker:'马克笔',pixel:'像素笔'};
-    els.toolStatus.textContent = `${state.tool === 'brush' ? (presetNames[state.brushPreset] || '画笔') : (toolNames[state.tool] || '画笔')} · ${state.size} px`;
+    els.toolStatus.textContent = state.tool === 'liquify' ? `液化位移 · 半径 ${state.liquifyRadius} px · ${state.liquifyStrength}%` : `${state.tool === 'brush' ? (presetNames[state.brushPreset] || '画笔') : (toolNames[state.tool] || '画笔')} · ${state.size} px`;
     updateBrushPreview();
   }
   function setTool(tool) {
     const keepPathSelection = state.selectedRect && tool === 'select' && ['lasso', 'polygon'].includes(state.tool);
     if (tool !== state.tool && (state.polygonPoints || (state.selectedRect && !keepPathSelection))) cancelSelection();
     state.tool = tool;
+    els.liquifyCursor.hidden = true;
     document.querySelectorAll('[data-tool]').forEach(button => button.classList.toggle('active', button.dataset.tool === tool));
     els.viewport.style.cursor = tool === 'pan' ? 'grab' : tool === 'eyedrop' ? 'crosshair' : 'crosshair';
     updateToolStatus();
@@ -221,17 +223,24 @@
     state.layers.forEach(layer => { layer.undo.length = 0; layer.redo.length = 0; }); updateHistoryButtons();
   }
   function pushUndo(layer = activeLayer()) {
-    if (!layer) return;
+    if (!layer) return null;
     try {
       const before = layer.ctx.getImageData(0, 0, W, H);
       layer.undo.push(before);
       if (layer.undo.length > HISTORY_LIMIT) layer.undo.shift();
       layer.redo.length = 0;
-      state.undoActions.push({ type: 'pixels', layerId: layer.id, before });
+      const action = { type: 'pixels', layerId: layer.id, before };
+      state.undoActions.push(action);
       if (state.undoActions.length > HISTORY_LIMIT) state.undoActions.shift();
       state.redoActions.length = 0; state.layers.forEach(item => { if (item !== layer) item.redo.length = 0; });
-      updateHistoryButtons();
-    } catch (err) { console.warn('无法创建撤销快照', err); }
+      updateHistoryButtons(); return action;
+    } catch (err) { console.warn('无法创建撤销快照', err); return null; }
+  }
+  function discardUndo(layer, action) {
+    if (!action || state.undoActions[state.undoActions.length - 1] !== action) return;
+    state.undoActions.pop();
+    if (layer?.undo[layer.undo.length - 1] === action.before) layer.undo.pop();
+    updateHistoryButtons();
   }
   function undo() {
     const action = state.undoActions.pop(); if (!action) return;
@@ -360,7 +369,7 @@
           state.saveRequested = false;
           const revision = state.revision, layers = [];
           for (const layer of state.layers) layers.push({ id: layer.id, name: layer.name, groupId: layer.groupId || null, opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode, adjustments: normalizeAdjustments(layer.adjustments), image: layer.canvas.toDataURL('image/png') });
-          const record = { id: 'active-work', title: els.project.value || '未命名作品', width: W, height: H, layers, groups: state.groups.map(group => ({ ...group })), activeId: state.activeId, frames: state.frames, frameIndex: state.frameIndex, animLayerId: state.animLayerId, fps: Number($('fpsSelect').value), color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode, symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers, updated: Date.now() };
+          const record = { id: 'active-work', title: els.project.value || '未命名作品', width: W, height: H, layers, groups: state.groups.map(group => ({ ...group })), activeId: state.activeId, frames: state.frames, frameIndex: state.frameIndex, animLayerId: state.animLayerId, fps: Number($('fpsSelect').value), color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode, liquifyRadius: state.liquifyRadius, liquifyStrength: state.liquifyStrength, symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers, updated: Date.now() };
           await new Promise((resolve, reject) => { const tx = state.db.transaction('works', 'readwrite'); tx.objectStore('works').put(record); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
           if (state.revision !== revision) state.saveRequested = true;
           if (!state.saveRequested) { state.dirty = false; setStatus('已保存在本机', true); }
@@ -445,6 +454,8 @@
       if (record.color) setColor(record.color); if (record.size) { state.size = record.size; els.size.value = String(state.size); els.sizeValue.textContent = `${state.size} px`; }
       if (record.opacity) { state.opacity = record.opacity; els.opacity.value = String(Math.round(state.opacity * 100)); els.opacityValue.textContent = `${Math.round(state.opacity * 100)}%`; }
       state.brushPreset = record.brushPreset || 'soft'; setPixelMode(Boolean(record.pixelMode)); setSymmetry(Boolean(record.symmetry));
+      state.liquifyRadius = Math.max(4, Math.min(200, Number(record.liquifyRadius) || 64));
+      state.liquifyStrength = Math.max(5, Math.min(100, Number(record.liquifyStrength) || 35)); updateLiquifyControls();
       state.shapeStyle = ['stroke', 'fill', 'both'].includes(record.shapeStyle) ? record.shapeStyle : 'stroke'; $('shapeStyle').value = state.shapeStyle;
       state.fillTolerance = Math.max(0, Math.min(100, Number(record.fillTolerance ?? 30))); $('fillTolerance').value = String(state.fillTolerance); $('fillToleranceValue').textContent = String(state.fillTolerance);
       state.sampleAllLayers = Boolean(record.sampleAllLayers); $('sampleAllLayers').checked = state.sampleAllLayers;
@@ -469,6 +480,16 @@
     const rect = els.artboard.getBoundingClientRect();
     return { x: Math.max(0, Math.min(W, (event.clientX - rect.left) * W / rect.width)), y: Math.max(0, Math.min(H, (event.clientY - rect.top) * H / rect.height)) };
   }
+  function updateLiquifyControls() {
+    $('liquifyRadius').value = String(state.liquifyRadius); $('liquifyRadiusValue').textContent = `${state.liquifyRadius} px`;
+    $('liquifyStrength').value = String(state.liquifyStrength); $('liquifyStrengthValue').textContent = `${state.liquifyStrength}%`;
+  }
+  function updateLiquifyCursor(point) {
+    if (state.tool !== 'liquify') { els.liquifyCursor.hidden = true; return; }
+    state.liquifyCursorPoint = point; els.liquifyCursor.hidden = false;
+    els.liquifyCursor.style.left = `${point.x / W * 100}%`; els.liquifyCursor.style.top = `${point.y / H * 100}%`;
+    els.liquifyCursor.style.width = `${state.liquifyRadius * 2 / W * 100}%`; els.liquifyCursor.style.height = `${state.liquifyRadius * 2 / H * 100}%`;
+  }
   function cssPoint(event) { return { x: event.clientX, y: event.clientY }; }
   function pointerPressure(event) {
     return event?.pointerType === 'pen' && Number.isFinite(event.pressure) && event.pressure > 0 ? Math.max(.05, Math.min(1, event.pressure)) : null;
@@ -491,6 +512,60 @@
     else if (a.x === b.x && a.y === b.y) { ctx.beginPath(); ctx.arc(a.x, a.y, Math.max(.5, width / 2), 0, Math.PI * 2); ctx.fill(); }
     else { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
     ctx.restore();
+  }
+  function applyLiquifySegment(layer, a, b) {
+    const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy), radius = state.liquifyRadius;
+    if (length < .1) return false;
+    const amount = Math.min(length * state.liquifyStrength / 100, radius * .5);
+    if (amount < .03) return false;
+    const vx = dx / length * amount, vy = dy / length * amount, pad = radius + amount + 1;
+    const x0 = Math.max(0, Math.floor(Math.min(a.x, b.x) - pad)), y0 = Math.max(0, Math.floor(Math.min(a.y, b.y) - pad));
+    const x1 = Math.min(W, Math.ceil(Math.max(a.x, b.x) + pad)), y1 = Math.min(H, Math.ceil(Math.max(a.y, b.y) + pad));
+    const width = x1 - x0, height = y1 - y0;
+    if (width <= 0 || height <= 0) return false;
+    if (width * height > 450_000) { toastStatus('液化笔刷范围过大，请缩小半径后重试'); return false; }
+    try {
+      const source = layer.ctx.getImageData(x0, y0, width, height), output = layer.ctx.createImageData(width, height);
+      const src = source.data, dst = output.data; dst.set(src); const lengthSq = dx * dx + dy * dy;
+      for (let row = 0; row < height; row++) {
+        const py = y0 + row + .5;
+        for (let col = 0; col < width; col++) {
+          const px = x0 + col + .5;
+          const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / lengthSq));
+          const qx = a.x + t * dx, qy = a.y + t * dy, distance = Math.hypot(px - qx, py - qy);
+          if (distance >= radius) continue;
+          const falloff = 1 - distance / radius, influence = falloff * falloff * (3 - 2 * falloff);
+          const sx = Math.max(0, Math.min(width - 1, px - vx * influence - x0 - .5));
+          const sy = Math.max(0, Math.min(height - 1, py - vy * influence - y0 - .5));
+          const ix = Math.floor(sx), iy = Math.floor(sy), fx = sx - ix, fy = sy - iy;
+          const ix1 = Math.min(width - 1, ix + 1), iy1 = Math.min(height - 1, iy + 1);
+          const i00 = (iy * width + ix) * 4, i10 = (iy * width + ix1) * 4, i01 = (iy1 * width + ix) * 4, i11 = (iy1 * width + ix1) * 4;
+          const out = (row * width + col) * 4;
+          for (let channel = 0; channel < 4; channel++) {
+            const top = src[i00 + channel] * (1 - fx) + src[i10 + channel] * fx;
+            const bottom = src[i01 + channel] * (1 - fx) + src[i11 + channel] * fx;
+            dst[out + channel] = top * (1 - fy) + bottom * fy;
+          }
+        }
+      }
+      layer.ctx.putImageData(output, x0, y0); return true;
+    } catch (err) { console.warn('液化笔刷处理失败', err); toastStatus('液化处理遇到内存限制，请缩小笔刷半径后重试'); return false; }
+  }
+  function moveLiquifyDrawing(drawing, point) {
+    const dx = point.x - drawing.current.x, dy = point.y - drawing.current.y, distance = Math.hypot(dx, dy);
+    if (distance < .25) return;
+    const steps = Math.max(1, Math.ceil(distance / Math.max(4, state.liquifyRadius * .35)));
+    let previous = drawing.current;
+    for (let step = 1; step <= steps; step++) {
+      const next = { x: drawing.current.x + dx * step / steps, y: drawing.current.y + dy * step / steps };
+      if (applyLiquifySegment(drawing.layer, previous, next)) drawing.changed = true;
+      previous = next;
+    }
+    drawing.current = point;
+  }
+  function finishLiquifyDrawing(drawing, point = null) {
+    if (point) moveLiquifyDrawing(drawing, point);
+    if (drawing.changed) onContentChanged(drawing.layer); else discardUndo(drawing.layer, drawing.history);
   }
   function withSymmetry(ctx, draw) {
     draw();
@@ -710,6 +785,11 @@
     if (state.tool === 'pan' || state.spaceDown || event.button === 1) { state.panDrag = { id: event.pointerId, start: cssPoint(event), panX: state.panX, panY: state.panY }; els.viewport.style.cursor = 'grabbing'; return; }
     if (state.tool === 'eyedrop') { sampleColor(point.x, point.y); return; }
     if (state.tool === 'fill') { pushUndo(layer); floodFill(point.x, point.y); return; }
+    if (state.tool === 'liquify') {
+      if (W * H > 5_000_000) { toastStatus('画布超过 500 万像素，液化笔刷已停用以保护设备内存'); return; }
+      const history = pushUndo(layer); if (!history) { toastStatus('无法为液化笔触创建撤销记录'); return; }
+      updateLiquifyCursor(point); state.drawing = { id: event.pointerId, current: point, tool: 'liquify', layer, history, changed: false }; return;
+    }
     if (state.tool === 'lasso') { cancelSelection(); state.drawing = { id: event.pointerId, tool: 'lasso', points: [point] }; drawPolygonPreviewForLasso(state.drawing); return; }
     if (state.tool === 'polygon') { addPolygonPoint(event, point); return; }
     if (state.tool === 'select') {
@@ -742,6 +822,7 @@
     }
     if (drawing.tool === 'polygonPoint') { drawing.current = point; drawPolygonPreview(point); return; }
     if (drawing.tool === 'transform') { updateSelectionTransform(point); return; }
+    if (drawing.tool === 'liquify') { moveLiquifyDrawing(drawing, point); updateLiquifyCursor(point); return; }
     if (['line', 'rect', 'ellipse'].includes(drawing.tool)) { drawing.current = constrainedShapeEnd(drawing.start, point, drawing.tool, event.shiftKey); clearOverlay(); drawShape(els.overlay.getContext('2d'), drawing.tool, drawing.start, drawing.current, true); return; }
     const layer = activeLayer(); if (!layer) return;
     const pressure = pointerPressure(event), segmentPressure = pressureBetween(drawing.currentPressure ?? null, pressure);
@@ -761,6 +842,7 @@
       else { const r = state.selectedRect, x = Math.floor(r.x), y = Math.floor(r.y); state.selectedRect = { x, y, w: Math.ceil(r.x + r.w) - x, h: Math.ceil(r.y + r.h) - y }; drawSelectionOverlay(); }
     }
     else if (drawing.tool === 'transform') { updateSelectionTransform(point); commitSelectionTransform(); }
+    else if (drawing.tool === 'liquify') finishLiquifyDrawing(drawing, point);
     else if (['brush', 'eraser'].includes(drawing.tool)) {
       const pressure = pointerPressure(event), segmentPressure = pressureBetween(drawing.currentPressure ?? null, pressure);
       if (Math.hypot(point.x - drawing.current.x, point.y - drawing.current.y) > .1) withSymmetry(layer.ctx, () => drawSegment(layer.ctx, drawing.current, point, drawing.tool, segmentPressure));
@@ -774,6 +856,7 @@
     if (['line', 'rect', 'ellipse'].includes(drawing.tool) && layer) {
       clearOverlay(); drawShape(layer.ctx, drawing.tool, drawing.start, drawing.current || drawing.start, false); onContentChanged(layer);
     } else if (drawing.tool === 'transform') commitSelectionTransform();
+    else if (drawing.tool === 'liquify') finishLiquifyDrawing(drawing);
     else if (drawing.tool === 'lasso') commitPathSelection(drawing.points);
     else if (drawing.tool === 'polygonPoint') drawPolygonPreview();
     else if (['brush', 'eraser'].includes(drawing.tool) && layer) onContentChanged(layer);
@@ -791,6 +874,7 @@
     if (state.pointers.size === 1) beginOperation(event);
   });
   els.viewport.addEventListener('pointermove', event => {
+    if (state.tool === 'liquify') updateLiquifyCursor(pointFromEvent(event));
     if (!state.pointers.has(event.pointerId)) return;
     const samples = event.getCoalescedEvents?.();
     for (const sample of samples?.length ? samples : [event]) { state.pointers.set(sample.pointerId, { x: sample.clientX, y: sample.clientY }); moveOperation(sample); }
@@ -954,6 +1038,7 @@
       const project = {
         format: 'moyu-artboard', version: 2, title: els.project.value || '未命名作品', width: W, height: H,
         color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode,
+        liquifyRadius: state.liquifyRadius, liquifyStrength: state.liquifyStrength,
         symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers,
         activeId: state.activeId, animLayerId: state.animLayerId, frameIndex: state.frameIndex, fps: Number($('fpsSelect').value),
         groups: state.groups.map(group => ({ ...group })),
@@ -1001,6 +1086,8 @@
       state.shapeStyle = ['stroke', 'fill', 'both'].includes(project.shapeStyle) ? project.shapeStyle : 'stroke'; $('shapeStyle').value = state.shapeStyle;
       state.fillTolerance = Math.max(0, Math.min(100, Number(project.fillTolerance ?? 30))); $('fillTolerance').value = String(state.fillTolerance); $('fillToleranceValue').textContent = String(state.fillTolerance);
       state.sampleAllLayers = Boolean(project.sampleAllLayers); $('sampleAllLayers').checked = state.sampleAllLayers;
+      state.liquifyRadius = Math.max(4, Math.min(200, Number(project.liquifyRadius) || 64));
+      state.liquifyStrength = Math.max(5, Math.min(100, Number(project.liquifyStrength) || 35)); updateLiquifyControls();
       state.symmetry = Boolean(project.symmetry); state.pixelMode = Boolean(project.pixelMode); state.brushPreset = ['soft', 'pencil', 'marker', 'pixel'].includes(project.brushPreset) ? project.brushPreset : 'soft';
       setSymmetry(state.symmetry); setPixelMode(state.pixelMode); setColor(/^#[0-9a-f]{6}$/i.test(project.color || '') ? project.color : '#236d60');
       state.size = Math.max(1, Math.min(500, Number(project.size) || 18)); els.size.value = String(state.size); els.sizeValue.textContent = `${state.size} px`;
@@ -1099,6 +1186,8 @@
   $('swapColors').addEventListener('click', () => { setColor(state.color === '#ffffff' ? '#236d60' : '#ffffff'); scheduleSave(); });
   els.size.addEventListener('input', () => { state.size = Number(els.size.value); els.sizeValue.textContent = `${state.size} px`; updateToolStatus(); scheduleSave(); });
   els.opacity.addEventListener('input', () => { state.opacity = Number(els.opacity.value) / 100; els.opacityValue.textContent = `${els.opacity.value}%`; scheduleSave(); });
+  $('liquifyRadius').addEventListener('input', () => { state.liquifyRadius = Number($('liquifyRadius').value); updateLiquifyControls(); updateToolStatus(); if (!els.liquifyCursor.hidden && state.liquifyCursorPoint) updateLiquifyCursor(state.liquifyCursorPoint); scheduleSave(); });
+  $('liquifyStrength').addEventListener('input', () => { state.liquifyStrength = Number($('liquifyStrength').value); updateLiquifyControls(); updateToolStatus(); scheduleSave(); });
   $('brushPresetBtn').addEventListener('click', () => { els.presets.hidden = !els.presets.hidden; });
   els.presets.querySelectorAll('button').forEach(button => button.addEventListener('click', () => { state.brushPreset = button.dataset.preset; setPixelMode(button.dataset.preset === 'pixel'); els.presets.hidden = true; updateToolStatus(); scheduleSave(); }));
   $('shapeStyle').addEventListener('change', event => { state.shapeStyle = event.target.value; scheduleSave(); });
@@ -1156,7 +1245,7 @@
     if ((event.metaKey || event.ctrlKey) && key === 'z') { event.preventDefault(); if (event.shiftKey) redo(); else undo(); return; }
     if ((event.metaKey || event.ctrlKey) && key === 'y') { event.preventDefault(); redo(); return; }
     if (!event.metaKey && !event.ctrlKey) {
-      const map = {b:'brush',e:'eraser',f:'fill',r:'rect',o:'ellipse',l:'line',m:'select',q:'lasso',p:'polygon',i:'eyedrop',v:'pan'};
+      const map = {b:'brush',e:'eraser',f:'fill',r:'rect',o:'ellipse',l:'line',m:'select',q:'lasso',p:'polygon',w:'liquify',i:'eyedrop',v:'pan'};
       if (map[key]) setTool(map[key]);
       if (key === 'delete' || key === 'backspace') clearSelectedPixels();
       if (key === 'enter' && state.polygonPoints) finishPolygonSelection();
@@ -1172,7 +1261,7 @@
     const first = makeLayer('图层 1'); state.layers.push(first); state.activeId = first.id;
     renderLayers(); renderLayerList(); renderPalette(); setColor(state.color);
     els.size.value = String(state.size); els.sizeValue.textContent = `${state.size} px`; els.opacity.value = String(Math.round(state.opacity * 100)); els.opacityValue.textContent = `${Math.round(state.opacity * 100)}%`;
-    updateToolStatus(); updateHistoryButtons(); fitToScreen.resetView = true; fitToScreen();
+    updateLiquifyControls(); updateToolStatus(); updateHistoryButtons(); fitToScreen.resetView = true; fitToScreen();
     await restoreDraft(); scheduleFit();
   }
   init();

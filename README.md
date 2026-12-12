@@ -8,6 +8,7 @@
 - 笔刷颜色、大小、不透明度与铅笔/马克笔/像素笔预设
 - 多图层、显示开关、透明度、重命名、排序、复制和删除
 - 单层级图层组：移入/移出、折叠、显隐、重命名与整组排序；分组保存在本机草稿和 `.moyu` v2 工程中
+- 液化位移笔刷：可调半径与强度，鼠标/触控拖动局部推移像素，支持撤销/重做，并保存参数到本机草稿与 `.moyu` 工程
 - 向下合并同组内相邻的可见图层；合并支持撤销/重做，目前要求正常混合模式，动画图层不能直接合并
 - 撤销/重做、对称绘画、像素网格、导入图片、透明 PNG 导出
 - 横向插画、社交贴文、手机壁纸、方形和自定义画布尺寸；缩放画布时可居中保留绘画
@@ -26,6 +27,6 @@
 
 可用任意静态 HTTP 服务器预览 `site/`。推送到 `main` 后，GitHub Actions 只将 `site/` 发布到 GitHub Pages。此项目不需要付费主机。
 
-回归测试需要 Python、Pillow、Playwright 和本机 Chromium。在仓库根目录运行 `python3 -m http.server 4198 --directory site`，另开终端依次运行 `python3 tests/regression.py`、`python3 tests/export_edge_cases.py`、`python3 tests/touch_and_transparency.py` 和 `python3 tests/layers_and_input.py`。这些工具仅用于开发测试，不是画板运行时依赖。
+回归测试需要 Python、Pillow、Playwright 和本机 Chromium。在仓库根目录运行 `python3 -m http.server 4198 --directory site`，另开终端依次运行 `python3 tests/regression.py`、`python3 tests/export_edge_cases.py`、`python3 tests/touch_and_transparency.py`、`python3 tests/layers_and_input.py` 和 `python3 tests/liquify.py`。这些工具仅用于开发测试，不是画板运行时依赖。
 
-本地草稿仅存在于当前浏览器/设备；清除浏览器网站数据会移除草稿，建议定期导出 `.moyu` 备份。仍可导入旧版 `.moyu` v1 工程；包含图层组的新工程以 v2 导出。油漆桶在超过 500 万像素的画布上暂不可用；GIF 导出限制为最多 600 万帧像素（画布宽 × 高 × 帧数）。高分辨率、多图层和长帧动画受浏览器内存保护上限约束。该项目是原创的轻量网页画板，不是画世界 Pro 的完整复刻；液化、PSD/PSB、专业笔刷引擎和笔刷素材库等能力仍未实现。自动化桌面与 375px 窄屏测试已覆盖本版本；尚未在实体 iPhone Safari 上实机验证。
+本地草稿仅存在于当前浏览器/设备；清除浏览器网站数据会移除草稿，建议定期导出 `.moyu` 备份。仍可导入旧版 `.moyu` v1 工程；包含图层组的新工程以 v2 导出。油漆桶在超过 500 万像素的画布上暂不可用；GIF 导出限制为最多 600 万帧像素（画布宽 × 高 × 帧数）。高分辨率、多图层和长帧动画受浏览器内存保护上限约束。该项目是原创的轻量网页画板，不是画世界 Pro 的完整复刻；当前支持基础位移式液化笔刷，PSD/PSB、完整专业笔刷引擎、多种液化模式和笔刷素材库等仍未实现。自动化桌面与 375px 窄屏测试已覆盖本版本；尚未在实体 iPhone Safari 上实机验证。
