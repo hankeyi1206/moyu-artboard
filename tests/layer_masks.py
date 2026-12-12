@@ -168,13 +168,31 @@ def run_visual_history_roundtrip(page, width, engine):
     psd_path = info.value.path()
     assert Path(psd_path).read_bytes()[:4] == b'8BPS', 'mask PSD export did not produce a PSD file'
     notice = page.locator('#statusToast').inner_text()
-    assert '蒙版已栅格化' in notice and '隐藏的合成预览备份层' in notice, ('PSD mask warning/backup missing', notice)
+    assert '可编辑的 PSD 位图蒙版' in notice, ('PSD editable mask notice missing', notice)
     before = png_download(page)
     page.locator('#psdInput').set_input_files(psd_path)
-    page.wait_for_function("document.querySelector('#layerCount').textContent === '2'")
-    assert '合成预览' in page.locator('.layer-row .layer-name').evaluate_all('(xs)=>xs.map(x=>x.value)').__str__(), 'PSD composite backup layer was not imported'
+    page.wait_for_function("document.querySelector('#layerCount').textContent === '1'")
+    assert page.locator('.layer-mask-thumb').count() == 1, 'PSD roundtrip did not restore an editable layer mask'
+    assert '可编辑位图蒙版' in page.locator('#statusToast').inner_text(), 'PSD import did not confirm its editable mask'
     after = png_download(page)
-    assert ImageChopsDifference(before, after), 'PSD rasterized layer plus hidden composite backup changed visible output'
+    assert ImageChopsDifference(before, after), 'PSD editable mask roundtrip changed visible output'
+    pixels = page.locator('.layer-canvas').last.evaluate('(c)=>({hidden:Array.from(c.getContext("2d").getImageData(48,40,1,1).data), visible:Array.from(c.getContext("2d").getImageData(23,16,1,1).data)})')
+    assert pixels['hidden'][3] == 0 and pixels['visible'][3] > 240, ('PSD roundtrip changed editable mask pixels', pixels)
+
+    page.evaluate("() => { const original = window.agPsd.writePsd; window.__originalWritePsd = original; window.agPsd.writePsd = (psd, options) => { if (psd.children.some(node => node.mask || node.children?.some(child => child.mask))) throw new Error('simulated mask channel writer failure'); return original(psd, options); }; }")
+    with page.expect_download(timeout=30000) as info: page.locator('#exportPsdBtn').click()
+    fallback_psd = info.value.path()
+    assert Path(fallback_psd).read_bytes()[:4] == b'8BPS', 'mask writer failure did not create a PSD fallback'
+    fallback_notice = page.locator('#statusToast').inner_text()
+    assert '警告' in fallback_notice and '隐藏合成备份' in fallback_notice and '.moyu' in fallback_notice, ('mask fallback warning/backup missing', fallback_notice)
+    page.evaluate('window.agPsd.writePsd = window.__originalWritePsd; delete window.__originalWritePsd')
+    page.locator('#psdInput').set_input_files(fallback_psd)
+    page.wait_for_function("document.querySelector('#layerCount').textContent === '2'")
+    assert page.locator('.layer-mask-thumb').count() == 0, 'rasterized PSD fallback falsely claims to preserve its mask'
+    backup_rows = page.locator('.layer-row').evaluate_all("rows=>rows.filter(row=>row.querySelector('.layer-name')?.value.includes('合成预览')).map(row=>({name:row.querySelector('.layer-name').value, hidden:row.classList.contains('hidden-layer')}))")
+    assert len(backup_rows) == 1 and backup_rows[0]['hidden'], 'PSD mask fallback composite backup is not hidden'
+    fallback_after = png_download(page)
+    assert ImageChopsDifference(before, fallback_after), 'PSD raster fallback changed visible composite'
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), ('mobile horizontal overflow', width)
 
 
@@ -233,7 +251,7 @@ def run():
             if engine == 'chromium' and width == 1440:
                 run_gif_mask(page, width); run_merge_mask(page)
             assert not errors, errors
-            print('PASS', engine, width, 'mask preview/export/history/inversion/toggle/delete/resize, .moyu v3, IndexedDB draft, PSD flatten+backup' + (' and masked GIF/merge undo-redo' if engine == 'chromium' and width == 1440 else ''))
+            print('PASS', engine, width, 'mask preview/export/history/inversion/toggle/delete/resize, .moyu v3, IndexedDB draft, PSD editable mask roundtrip + writer-failure hidden-composite fallback' + (' and masked GIF/merge undo-redo' if engine == 'chromium' and width == 1440 else ''))
             context.close()
         browser.close()
 

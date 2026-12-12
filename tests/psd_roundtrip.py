@@ -35,6 +35,18 @@ def advanced_psd_base64(page):
       let binary=''; for(let i=0;i<out.length;i++) binary+=String.fromCharCode(out[i]); return btoa(binary);
     }""")
 
+def masked_psd_base64(page, feather=0):
+    return page.evaluate("""(feather) => {
+      const make=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c;};
+      const image=make(64,64), ix=image.getContext('2d');ix.fillStyle='#d44362';ix.fillRect(0,0,64,64);
+      const mask=make(64,64), mx=mask.getContext('2d');mx.fillStyle='#fff';mx.fillRect(0,0,64,64);mx.fillStyle='#808080';mx.fillRect(12,12,8,8);mx.fillStyle='#000';mx.fillRect(24,24,16,16);
+      const alphaMask=make(64,64), ax=alphaMask.getContext('2d');const source=mx.getImageData(0,0,64,64), alpha=ax.createImageData(64,64);
+      for(let i=0;i<source.data.length;i+=4){alpha.data[i]=alpha.data[i+1]=alpha.data[i+2]=255;alpha.data[i+3]=source.data[i];}ax.putImageData(alpha,0,0);
+      const composite=make(64,64), cx=composite.getContext('2d');cx.drawImage(image,0,0);cx.globalCompositeOperation='destination-in';cx.drawImage(alphaMask,0,0);
+      const buffer=window.agPsd.writePsd({width:64,height:64,bitsPerChannel:8,colorMode:3,canvas:composite,children:[{name:'外部灰度蒙版',canvas:image,left:0,top:0,mask:{canvas:mask,left:0,top:0,right:64,bottom:64,defaultColor:255,disabled:false,positionRelativeToLayer:false,fromVectorData:false,userMaskFeather:feather}}]},{noBackground:true});
+      const out=new Uint8Array(buffer);let binary='';for(let i=0;i<out.length;i++)binary+=String.fromCharCode(out[i]);return btoa(binary);
+    }""", feather)
+
 def open_inspector(page, width):
     if width < 821: page.locator('#inspectorToggle').click()
 
@@ -92,21 +104,38 @@ def run():
             assert page.locator('.layer-row .layer-name').input_value() == 'PSD 合成预览（已展平）'
             pixel = page.locator('.layer-canvas').evaluate('(c)=>Array.from(c.getContext("2d").getImageData(10,10,1,1).data)')
             assert pixel[0] > 180 and pixel[3] == 255, ('flattened composite pixel missing', pixel)
-            page.evaluate("window.agPsd.writePsd = () => { throw new Error('回归测试模拟 PSD 写入失败'); }; true")
+            page.evaluate("window.__originalWritePsd = window.agPsd.writePsd; window.agPsd.writePsd = () => { throw new Error('回归测试模拟 PSD 写入失败'); }; true")
             with page.expect_download(timeout=30000) as download:
                 page.locator('#exportPsdBtn').click()
             fallback_path = download.value.path()
             fallback = Image.open(fallback_path).convert('RGBA')
             assert fallback.size == (80, 72) and fallback.getpixel((10, 10))[0] > 180, 'PSD write failure did not produce the composite PNG fallback'
             assert '已导出合成 PNG' in page.locator('#statusToast').inner_text()
+            page.evaluate('window.agPsd.writePsd = window.__originalWritePsd; delete window.__originalWritePsd')
+
+            native_mask = '/tmp/moyu-psd-native-mask.psd'
+            Path(native_mask).write_bytes(base64.b64decode(masked_psd_base64(page)))
+            page.locator('#psdInput').set_input_files(native_mask)
+            page.wait_for_function("document.querySelector('#layerCount').textContent === '1' && document.querySelector('.layer-mask-thumb')")
+            assert page.locator('.layer-row .layer-name').input_value() == '外部灰度蒙版'
+            assert '可编辑位图蒙版' in page.locator('#statusToast').inner_text(), page.locator('#statusToast').inner_text()
+            mask_pixels = page.locator('.layer-canvas').last.evaluate('(c)=>({hidden:Array.from(c.getContext("2d").getImageData(30,30,1,1).data),soft:Array.from(c.getContext("2d").getImageData(15,15,1,1).data),visible:Array.from(c.getContext("2d").getImageData(5,5,1,1).data)})')
+            assert mask_pixels['hidden'][3] == 0 and 120 <= mask_pixels['soft'][3] <= 136 and mask_pixels['visible'][3] > 240, ('PSD mask gray values were not imported as editable alpha', mask_pixels)
+
+            feathered = '/tmp/moyu-psd-feathered-mask.psd'
+            Path(feathered).write_bytes(base64.b64decode(masked_psd_base64(page, 2)))
+            page.locator('#psdInput').set_input_files(feathered)
+            page.wait_for_function("document.querySelector('#statusToast').textContent.includes('羽化')")
+            assert page.locator('#layerCount').inner_text() == '1' and page.locator('.layer-mask-thumb').count() == 0, 'unsupported feathered mask was falsely imported as editable'
+            assert '展平导入' in page.locator('#statusToast').inner_text(), page.locator('#statusToast').inner_text()
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), ('horizontal overflow', width)
             assert not errors, errors
-            print('PASS', width, 'PSD layer/group/opacity/blend roundtrip, hidden composite fallback, unsupported blend flatten import')
+            print('PASS', width, 'PSD layer/group/opacity/blend roundtrip, native editable grayscale mask import, feathered-mask flatten warning, write-failure PNG fallback')
             context.close()
         if engine != 'webkit':
             context = browser.new_context(viewport={'width': 390, 'height': 844})
             page = context.new_page(); page.goto(BASE, wait_until='networkidle')
-            page.wait_for_function("async()=>{const r=await navigator.serviceWorker?.getRegistration();if(!r?.active)return false;const c=await caches.open('moyu-artboard-shell-v9');return Boolean(await c.match('./vendor/ag-psd-34.2.6.bundle.js'))}", timeout=15000)
+            page.wait_for_function("async()=>{const r=await navigator.serviceWorker?.getRegistration();if(!r?.active)return false;const c=await caches.open('moyu-artboard-shell-v10');return Boolean(await c.match('./vendor/ag-psd-34.2.6.bundle.js'))}", timeout=15000)
             context.set_offline(True); page.reload(wait_until='networkidle', timeout=15000)
             assert page.evaluate("typeof window.agPsd?.readPsd === 'function'"), 'PSD library did not load offline from the app cache'
             print('PASS offline service-worker cache includes the local PSD reader/writer')

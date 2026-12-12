@@ -1250,12 +1250,25 @@
       }, 'image/png');
     } catch (err) { console.warn('PSD 合成备份失败', err); toastStatus('PSD 与合成 PNG 均未能导出；请减小画布或关闭部分图层。', 9000); }
   }
-  function rasterizeLayerForPsd(layer) {
+  function rasterizeLayerForPsd(layer, applyMask = true) {
     const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
     const ctx = canvas.getContext('2d');
-    const source = layerSourceWithMask(layer, layer.canvas);
+    const source = applyMask ? layerSourceWithMask(layer, layer.canvas) : layer.canvas;
     if (canvasFilterSupported) { ctx.filter = layerFilter(layer.adjustments); ctx.drawImage(source, 0, 0); ctx.filter = 'none'; }
     else ctx.drawImage(softwareFilter(source, layer.adjustments), 0, 0);
+    return canvas;
+  }
+  function maskCanvasForPsd(source) {
+    const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const sourceData = source.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+    const image = ctx.createImageData(W, H);
+    for (let i = 0; i < sourceData.length; i += 4) {
+      const value = sourceData[i + 3];
+      image.data[i] = image.data[i + 1] = image.data[i + 2] = value;
+      image.data[i + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
     return canvas;
   }
   function exportPsd() {
@@ -1265,35 +1278,85 @@
       return a.brightness !== 100 || a.contrast !== 100 || a.saturation !== 100 || a.hue !== 0 || a.blur !== 0;
     });
     const masks = state.layers.some(layer => layer.maskCanvas);
-    const needsComposite = animated || adjusted || masks;
+    const needsComposite = animated || adjusted;
     const maskCount = state.layers.filter(layer => layer.maskCanvas).length;
     const renderCacheCount = state.layers.filter(layer => layer.maskCanvas && layer.maskEnabled).length;
-    if (!withinSurfaceBudget(W, H, state.layers.length + maskCount + renderCacheCount + (needsComposite ? 1 : 0))) return exportPsdFallback('图层蒙版、合成缓存与预览总像素超过安全上限');
+    if (!withinSurfaceBudget(W, H, state.layers.length * 2 + maskCount * 2 + renderCacheCount + 1)) return exportPsdFallback('图层、蒙版、渲染缓存与 PSD 临时预览总像素超过安全上限');
     try {
       saveFrameCurrent();
-      const layerNode = layer => ({
-        name: layer.name || '图层', canvas: rasterizeLayerForPsd(layer), left: 0, top: 0,
-        opacity: layer.opacity, hidden: !layer.visible, blendMode: layer.blendMode === 'source-over' ? 'normal' : layer.blendMode.replaceAll('-', ' '),
-      });
-      const children = layerUnits().slice().reverse().map(unit => unit.type === 'layer'
-        ? layerNode(unit.layer)
-        : { name: unit.group.name || '图层组', children: [...unit.layers].reverse().map(layerNode), hidden: !unit.group.visible, opened: !unit.group.collapsed, blendMode: 'pass through', opacity: 1 });
       const composite = compositeCanvas();
-      if (needsComposite) children.unshift({ name: '合成预览 · 外观备份（默认隐藏）', canvas: composite, left: 0, top: 0, hidden: true, opacity: 1, blendMode: 'normal' });
-      const psd = { width: W, height: H, bitsPerChannel: 8, colorMode: 3, children, canvas: composite };
-      const buffer = window.agPsd.writePsd(psd, { noBackground: true });
+      const layerNode = (layer, preserveMask) => {
+        const node = {
+          name: layer.name || '图层', canvas: rasterizeLayerForPsd(layer, !(preserveMask && layer.maskCanvas)), left: 0, top: 0,
+          opacity: layer.opacity, hidden: !layer.visible, blendMode: layer.blendMode === 'source-over' ? 'normal' : layer.blendMode.replaceAll('-', ' '),
+        };
+        if (preserveMask && layer.maskCanvas) node.mask = { canvas: maskCanvasForPsd(layer.maskCanvas), left: 0, top: 0, right: W, bottom: H, defaultColor: 255, disabled: !layer.maskEnabled, positionRelativeToLayer: false, fromVectorData: false };
+        return node;
+      };
+      const buildChildren = (preserveMasks, includeBackup) => {
+        const children = layerUnits().slice().reverse().map(unit => unit.type === 'layer'
+          ? layerNode(unit.layer, preserveMasks)
+          : { name: unit.group.name || '图层组', children: [...unit.layers].reverse().map(layer => layerNode(layer, preserveMasks)), hidden: !unit.group.visible, opened: !unit.group.collapsed, blendMode: 'pass through', opacity: 1 });
+        if (includeBackup) children.unshift({ name: '合成预览 · 外观备份（默认隐藏）', canvas: composite, left: 0, top: 0, hidden: true, opacity: 1, blendMode: 'normal' });
+        return children;
+      };
+      let buffer;
+      try {
+        buffer = window.agPsd.writePsd({ width: W, height: H, bitsPerChannel: 8, colorMode: 3, children: buildChildren(true, needsComposite), canvas: composite }, { noBackground: true });
+      } catch (maskErr) {
+        if (!masks) throw maskErr;
+        console.warn('PSD 蒙版通道写入失败，改用栅格化图层和隐藏合成备份', maskErr);
+        try { buffer = window.agPsd.writePsd({ width: W, height: H, bitsPerChannel: 8, colorMode: 3, children: buildChildren(false, true), canvas: composite }, { noBackground: true }); }
+        catch (fallbackErr) { throw new Error(`可编辑蒙版和隐藏合成备份均无法写入：${fallbackErr?.message || maskErr?.message || '未知错误'}`); }
+        const blob = new Blob([buffer], { type: 'application/octet-stream' }), url = URL.createObjectURL(blob), link = document.createElement('a');
+        link.href = url; link.download = `${psdName()}.psd`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+        toastStatus('警告：PSD 未能写入可编辑蒙版，已改为栅格化图层并附隐藏合成备份；请同时导出 .moyu 工程保留完整可编辑蒙版。', 10000);
+        return;
+      }
       const blob = new Blob([buffer], { type: 'application/octet-stream' }), url = URL.createObjectURL(blob), link = document.createElement('a');
       link.href = url; link.download = `${psdName()}.psd`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 4000);
       const notes = [];
       if (animated) notes.push('PSD 不保存动画帧，仅导出当前帧');
       if (adjusted) notes.push('非破坏性调整已栅格化');
-      if (masks) notes.push('图层蒙版已栅格化，PSD 中不可继续编辑');
+      if (masks) notes.push('图层蒙版以可编辑的 PSD 位图蒙版保存');
       if (needsComposite) notes.push('已附隐藏的合成预览备份层');
       toastStatus(notes.length ? `PSD 已导出；${notes.join('；')}。` : 'PSD 已导出：普通像素图层、图层组和基础混合模式已保留。', 8500);
     } catch (err) { console.warn('PSD 导出失败', err); exportPsdFallback(err?.message || '当前文档包含无法写入的内容'); }
   }
-  function inspectPsdCompatibility(nodes, width, height, colorMode, bitsPerChannel) {
-    const issues = [], supportedBlendModes = new Set(Object.keys(PSD_BLEND_TO_APP)); let leafCount = 0;
+  function psdMaskIssue(node, requirePixels = false) {
+    const mask = node.mask;
+    if (!mask) return null;
+    if (node.realMask || node.vectorMask || node.filterMask || node.filterEffectsMasks || node.userMask) return '附加、矢量或效果蒙版';
+    if (mask.fromVectorData) return '矢量生成的蒙版';
+    if (mask.userMaskDensity !== undefined && mask.userMaskDensity !== 1) return '带密度设置的蒙版';
+    if (mask.userMaskFeather !== undefined && mask.userMaskFeather !== 0) return '带羽化设置的蒙版';
+    if (mask.vectorMaskDensity !== undefined || mask.vectorMaskFeather !== undefined) return '带矢量蒙版参数';
+    if (![0, 255].includes(Number(mask.defaultColor ?? 255))) return '使用非标准背景值的蒙版';
+    if (requirePixels && (!mask.canvas || !mask.canvas.width || !mask.canvas.height)) return '蒙版像素数据缺失';
+    return null;
+  }
+  function appMaskFromPsd(node, width, height) {
+    const mask = node.mask, source = mask?.canvas;
+    if (!source) return null;
+    const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const defaultValue = Number(mask.defaultColor ?? 255), background = ctx.createImageData(width, height);
+    for (let i = 0; i < background.data.length; i += 4) { background.data[i] = background.data[i + 1] = background.data[i + 2] = 255; background.data[i + 3] = defaultValue; }
+    ctx.putImageData(background, 0, 0);
+    const sourceData = source.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, source.width, source.height).data;
+    const converted = ctx.createImageData(source.width, source.height);
+    for (let i = 0; i < sourceData.length; i += 4) {
+      const value = sourceData[i];
+      converted.data[i] = converted.data[i + 1] = converted.data[i + 2] = 255;
+      converted.data[i + 3] = value;
+    }
+    const left = Number(mask.left || 0) + (mask.positionRelativeToLayer ? Number(node.left || 0) : 0);
+    const top = Number(mask.top || 0) + (mask.positionRelativeToLayer ? Number(node.top || 0) : 0);
+    ctx.putImageData(converted, left, top);
+    return canvas;
+  }
+  function inspectPsdCompatibility(nodes, width, height, colorMode, bitsPerChannel, requireMaskPixels = false) {
+    const issues = [], supportedBlendModes = new Set(Object.keys(PSD_BLEND_TO_APP)); let leafCount = 0, maskCount = 0, enabledMaskCount = 0;
     if (colorMode !== 3) issues.push('非 RGB 色彩模式');
     if (bitsPerChannel !== 8) issues.push('非 8 位色深');
     const inspect = (items, depth = 0) => {
@@ -1306,7 +1369,13 @@
           continue;
         }
         leafCount++;
-        if (['text', 'vectorFill', 'vectorStroke', 'vectorMask', 'placedLayer', 'adjustment', 'mask', 'userMask', 'filterMask', 'realMask', 'effects', 'filterEffectsMasks'].some(key => key in node)) issues.push('文字、矢量、智能对象、蒙版或图层效果');
+        if (['text', 'vectorFill', 'vectorStroke', 'vectorMask', 'placedLayer', 'adjustment', 'userMask', 'filterMask', 'realMask', 'effects', 'filterEffectsMasks'].some(key => key in node)) issues.push('文字、矢量、智能对象、附加蒙版或图层效果');
+        if (node.mask) {
+          maskCount++;
+          if (!node.mask.disabled) enabledMaskCount++;
+          const maskIssue = psdMaskIssue(node, requireMaskPixels);
+          if (maskIssue) issues.push(maskIssue);
+        }
         if (node.clipping) issues.push('剪贴图层');
         if (!supportedBlendModes.has(node.blendMode || 'normal')) issues.push(`不支持的混合模式：${node.blendMode}`);
       }
@@ -1314,13 +1383,13 @@
     inspect(nodes);
     if (!leafCount) issues.push('没有普通像素图层');
     if (leafCount > 40) issues.push('图层超过 40 层');
-    if (width * height * (leafCount + 1) > 40_000_000) issues.push('图层像素超过设备安全上限');
+    if (width * height * (leafCount + maskCount + enabledMaskCount + 1) > 40_000_000) issues.push('图层、蒙版和合成预览超过设备安全上限');
     return [...new Set(issues)];
   }
   async function importPsd(file) {
     if (!file) return;
     if (file.size > 100 * 1024 * 1024) { toastStatus('PSD 文件超过 100 MB，无法在本机安全导入'); return; }
-    if (!window.confirm('导入 PSD 会替换当前画布。普通 RGB 像素图层可分层导入；文字、矢量、蒙版或复杂混合效果会以合成画面导入。继续吗？')) return;
+    if (!window.confirm('导入 PSD 会替换当前画布。普通 RGB 像素图层和标准位图蒙版可分层导入；矢量/羽化等复杂蒙版、文字或复杂混合效果会以合成画面导入。继续吗？')) return;
     try {
       if (!window.agPsd?.readPsd) throw new Error('PSD 组件未能加载；请联网打开一次页面后再试');
       const buffer = await file.arrayBuffer(), memoryLimit = 256 * 1024 * 1024;
@@ -1330,7 +1399,10 @@
       let issues = inspectPsdCompatibility(psd.children, width, height, psd.colorMode, psd.bitsPerChannel);
       if (state.savePromise) await state.savePromise;
       if (!issues.length) {
-        try { psd = window.agPsd.readPsd(buffer, { totalMemoryLimit: memoryLimit }); }
+        try {
+          psd = window.agPsd.readPsd(buffer, { totalMemoryLimit: memoryLimit });
+          issues = inspectPsdCompatibility(psd.children, width, height, psd.colorMode, psd.bitsPerChannel, true);
+        }
         catch (err) { issues = ['分层图像超过本机内存预算']; console.warn('PSD 分层读取回退为合成图', err); }
       }
       if (issues.length && !psd.canvas) {
@@ -1341,7 +1413,7 @@
       const groups = [], layers = [], createLayer = (name, id, groupId, meta, sourceCanvas = null) => {
         const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height; canvas.className = 'layer-canvas'; canvas.setAttribute('aria-hidden', 'true');
         if (sourceCanvas) canvas.getContext('2d', { willReadFrequently: true }).drawImage(sourceCanvas, Number(meta?.left) || 0, Number(meta?.top) || 0);
-        return { id, name: String(name || `图层 ${layers.length + 1}`).slice(0, 80), groupId, canvas, renderCanvas: null, maskCanvas: null, maskEnabled: true, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: meta?.hidden !== true, opacity: Math.max(0, Math.min(1, Number(meta?.opacity ?? 1))), blendMode: PSD_BLEND_TO_APP[meta?.blendMode || 'normal'] || 'source-over', adjustments: defaultAdjustments(), undo: [], redo: [] };
+        return { id, name: String(name || `图层 ${layers.length + 1}`).slice(0, 80), groupId, canvas, renderCanvas: null, maskCanvas: meta?.mask ? appMaskFromPsd(meta, width, height) : null, maskEnabled: meta?.mask?.disabled !== true, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: meta?.hidden !== true, opacity: Math.max(0, Math.min(1, Number(meta?.opacity ?? 1))), blendMode: PSD_BLEND_TO_APP[meta?.blendMode || 'normal'] || 'source-over', adjustments: defaultAdjustments(), undo: [], redo: [] };
       };
       if (issues.length) layers.push(createLayer('PSD 合成预览（已展平）', `psd-flat-${Date.now()}`, null, {}, psd.canvas));
       else {
@@ -1370,7 +1442,8 @@
       els.project.value = String(file.name.replace(/\.psd$/i, '') || 'PSD 导入').slice(0, 40);
       cancelSelection(); renderLayers(); renderLayerList(); updateHistoryButtons(); renderFrames(); renderOnion(); updateToolStatus();
       els.hint.classList.add('hidden'); fitToScreen.resetView = true; fitToScreen(); state.dirty = false; scheduleSave();
-      toastStatus(issues.length ? `PSD 已按合成预览展平导入：${issues.join('、')}；源图层结构不可编辑。` : `PSD 图层已导入：${layers.length} 层、${groups.length} 组。`, issues.length ? 10000 : 5000);
+      const importedMasks = layers.filter(layer => layer.maskCanvas).length;
+      toastStatus(issues.length ? `PSD 已按合成预览展平导入：${issues.join('、')}；源图层结构不可编辑。` : `PSD 图层已导入：${layers.length} 层、${groups.length} 组${importedMasks ? `，含 ${importedMasks} 个可编辑位图蒙版` : ''}。`, issues.length ? 10000 : 5000);
     } catch (err) { console.warn('PSD 导入失败', err); toastStatus(err.message || 'PSD 文件无法打开', 9000); }
   }
   async function importProjectFile(file) {
