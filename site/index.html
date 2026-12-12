@@ -23,6 +23,7 @@
       </a>
       <div class="project-title"><span class="project-dot"></span><input id="projectName" value="晴日小岛" aria-label="作品名称" maxlength="40"><span class="save-state" id="saveState">本地草稿</span></div>
       <div class="top-actions">
+        <button class="button button-quiet install-button" id="installBtn" type="button" hidden><span class="button-icon" aria-hidden="true">＋</span><span>添加到主屏幕</span></button>
         <button class="icon-button history-button" id="undoBtn" title="撤销 Ctrl/⌘ Z" aria-label="撤销" disabled><span class="icon">↶</span></button>
         <button class="icon-button history-button" id="redoBtn" title="重做 Ctrl/⌘ Shift Z" aria-label="重做" disabled><span class="icon">↷</span></button>
         <span class="action-separator"></span>
@@ -42,6 +43,7 @@
           <button class="tool-button" data-tool="line" title="直线 (L)" aria-label="直线"><span class="tool-glyph">╱</span><span>直线</span></button>
           <button class="tool-button" data-tool="rect" title="矩形 (R)" aria-label="矩形"><span class="tool-glyph">□</span><span>矩形</span></button>
           <button class="tool-button" data-tool="ellipse" title="椭圆 (O)" aria-label="椭圆"><span class="tool-glyph">◯</span><span>椭圆</span></button>
+          <button class="tool-button" data-tool="text" title="文字 (T)；在画布点按添加文字" aria-label="文字"><span class="tool-glyph">T</span><span>文字</span></button>
           <button class="tool-button" data-tool="fill" title="油漆桶 (F)" aria-label="填充"><span class="tool-glyph">▨</span><span>填充</span></button>
           <button class="tool-button" data-tool="select" title="矩形选区 (M)" aria-label="矩形选区"><span class="tool-glyph">▧</span><span>矩形</span></button>
           <button class="tool-button" data-tool="lasso" title="自由套索 (Q)" aria-label="自由套索"><span class="tool-glyph">〰</span><span>套索</span></button>
@@ -75,7 +77,7 @@
           <div class="floating-zoom"><button id="floatZoomOut" aria-label="缩小">−</button><span id="floatZoom">100%</span><button id="floatZoomIn" aria-label="放大">+</button></div>
           <div class="status-toast" id="statusToast" role="status" aria-live="polite" hidden></div>
         </div>
-        <div class="statusbar"><span id="toolStatus">柔边画笔 · 18 px</span><span class="status-shortcuts">B 画笔　E 橡皮　F 填充　⌘Z 撤销</span><span id="cursorPosition">准备创作</span></div>
+        <div class="statusbar"><span id="toolStatus">柔边画笔 · 18 px</span><span class="status-shortcuts">B 画笔　E 橡皮　F 填充　T 文字　⌘Z 撤销</span><span id="cursorPosition">准备创作</span></div>
       </section>
 
       <aside class="inspector" id="inspector" aria-label="颜色、笔刷和图层面板">
@@ -83,6 +85,7 @@
         <section class="panel-section color-section">
           <div class="section-heading"><h2>颜色</h2><button class="subtle-action" id="swapColors" title="交换前景色与背景色">⇄</button></div>
           <div class="color-picker-row"><label class="color-well" for="colorPicker"><input type="color" id="colorPicker" value="#236d60" aria-label="选择绘画颜色"><span class="color-well-inner" id="colorWell"></span></label><div class="color-input-wrap"><span>#</span><input id="hexInput" value="236d60" maxlength="6" aria-label="颜色十六进制值"></div><button class="add-swatch" id="addSwatch" title="加入自选色">＋</button></div>
+          <label class="palette-theme-label"><span>灵感色板</span><select id="paletteTheme" aria-label="切换灵感色板"><option value="island">海岛植物</option><option value="sakura">樱花日记</option><option value="sunset">落日海岸</option><option value="garden">森林花园</option><option value="night">夜色霓虹</option><option value="cream">奶油复古</option></select></label>
           <div class="palette" id="palette" aria-label="预设色板"></div>
         </section>
         <section class="panel-section brush-section">
@@ -106,6 +109,14 @@
           <div class="section-heading"><h2>油漆桶</h2><span class="section-caption">颜色相近区域</span></div>
           <label class="slider-label"><span>容差</span><span class="slider-value" id="fillToleranceValue">30</span><input type="range" id="fillTolerance" min="0" max="100" value="30"></label>
           <label class="check-label"><input type="checkbox" id="sampleAllLayers"><span>采样所有可见图层</span></label>
+        </section>
+        <section class="panel-section text-panel" id="textPanel" hidden>
+          <div class="section-heading"><div><h2>可编辑文字</h2><span class="section-caption" id="textLayerStatus">文字图层</span></div><button class="subtle-action" id="editTextContent">编辑内容</button></div>
+          <label class="select-label"><span>字体</span><select id="textFont"><option value="sans">简洁黑体</option><option value="serif">典雅宋体</option><option value="rounded">圆润字体</option><option value="mono">等宽字体</option></select></label>
+          <div class="text-style-row"><label class="text-size-label">字号<input id="textSize" type="number" min="8" max="512" step="1" inputmode="numeric"></label><label class="text-weight-label">字重<select id="textWeight"><option value="400">常规</option><option value="600">中粗</option><option value="700">粗体</option></select></label></div>
+          <div class="text-style-row"><label class="text-color-label">文字颜色<input id="textColor" type="color" aria-label="文字颜色"></label><label class="text-align-label">对齐<select id="textAlign"><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></label></div>
+          <div class="text-transform-actions"><button id="rotateTextLeft">↺ 旋转 15°</button><button id="rotateTextRight">↻ 旋转 15°</button><button id="resetTextTransform">重置变换</button></div>
+          <p class="text-layer-note">选中文字工具后：拖动文字可移动，拖角点可等比缩放，拖顶部圆柄可旋转。双击文字可编辑内容。</p>
         </section>
         <section class="panel-section layer-section">
           <div class="section-heading"><div class="layer-title"><h2>图层</h2><span class="layer-count" id="layerCount">1</span></div><div class="layer-add-actions"><button class="add-layer" id="addGroup" title="新建图层组">▣</button><button class="add-layer" id="addLayer" title="新建图层">＋</button></div></div>
@@ -160,12 +171,12 @@
     <div class="dialog-head"><div><span class="dialog-kicker">QUICK GUIDE</span><h2>开始创作</h2></div><button class="dialog-close" data-close-dialog aria-label="关闭">×</button></div>
     <div class="help-content">
       <div class="help-card"><span>01</span><div><strong>画下第一笔</strong><p>选择画笔、橡皮或形状工具，在画布上绘制。手机和平板可直接用手指操作。</p></div></div>
-      <div class="help-card"><span>02</span><div><strong>整理你的作品</strong><p>右侧面板可调颜色、笔刷和图层。添加图层后可独立控制显示与透明度。</p></div></div>
+      <div class="help-card"><span>02</span><div><strong>整理你的作品</strong><p>右侧面板可调颜色、笔刷和图层。文字工具（T）可添加可编辑文字，拖动移动、拖角缩放、拖顶部圆柄旋转；文字属性与内容可随本机草稿和 .moyu 工程保存。</p></div></div>
       <div class="help-card"><span>03</span><div><strong>保存与导出</strong><p>草稿保存在这台设备的浏览器中；点“导出 PNG”即可保存透明背景作品。</p></div></div>
       <div class="help-card"><span>04</span><div><strong>画布与工程文件</strong><p>可切换常用画布尺寸，导出 .moyu 工程文件备份完整图层和动画帧；打开工程会替换当前画布。</p></div></div>
       <div class="help-card"><span>05</span><div><strong>选区、图层与动画</strong><p>选区内拖动可移动内容，拖四角可缩放，顶部工具栏可顺时针旋转 90°。图层支持混合模式、非破坏性调整和可编辑蒙版：白色显示、黑色隐藏，蒙版笔触可撤销并保存在工程/本机草稿中；动画时间轴可导出 GIF。</p></div></div>
       <div class="help-card"><span>06</span><div><strong>PSD 图层交换</strong><p>工程面板可离线导入或导出标准 8 位 RGB PSD。普通位图蒙版可编辑保留；动画与非破坏性调整会栅格化，复杂蒙版 PSD 会明确提示并以合成画面导入，必要时附隐藏合成备份。</p></div></div>
-      <div class="install-note"><strong>添加到 iPhone 主屏幕</strong><p>在 Safari 打开本页 → 点“分享” → 选择“添加到主屏幕” → 打开“作为网页 App 打开” → 点“添加”。</p></div>
+      <div class="install-note"><strong>把墨屿放到 iPhone 主屏幕</strong><ol><li>在 Safari 点底部或顶部的“分享”按钮</li><li>向下找到并点“添加到主屏幕”</li><li>确认名称为“墨屿画板”，再点“添加”</li></ol><p>若出现“作为网页 App 打开”，建议开启后添加。安装后可从主屏幕全屏启动；首次打开后，画板资源也会缓存以便离线使用。</p></div>
     </div>
   </dialog>
   <dialog id="canvasSizeDialog" class="help-dialog canvas-size-dialog">
@@ -177,6 +188,10 @@
       <p class="panel-note">最大 4096 × 4096 像素。更改尺寸会清空撤销/重做记录。</p>
       <div class="dialog-actions"><button class="dialog-secondary" data-close-dialog>取消</button><button class="button button-primary" id="applyCanvasSize">应用尺寸</button></div>
     </div>
+  </dialog>
+  <dialog id="textDialog" class="help-dialog text-dialog">
+    <div class="dialog-head"><div><span class="dialog-kicker">EDITABLE TYPE</span><h2 id="textDialogTitle">添加文字图层</h2></div><button class="dialog-close" id="closeTextDialog" aria-label="关闭">×</button></div>
+    <div class="text-dialog-content"><label class="dialog-field"><span>文字内容</span><textarea id="textContent" rows="5" maxlength="2000" placeholder="写下你的文字…"></textarea></label><p class="panel-note">文字会保留为可编辑图层；之后可在创作面板调整字体、字号、颜色和对齐。</p><div class="dialog-actions"><button class="dialog-secondary" id="cancelTextDialog">取消</button><button class="button button-primary" id="applyTextDialog">应用文字</button></div></div>
   </dialog>
   <script src="vendor/ag-psd-34.2.6.bundle.js" defer></script>
   <script src="app.js" defer></script>

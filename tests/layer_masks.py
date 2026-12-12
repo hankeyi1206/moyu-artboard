@@ -154,7 +154,7 @@ def run_visual_history_roundtrip(page, width, engine):
 
     with page.expect_download(timeout=30000) as info: page.locator('#exportProjectBtn').click()
     project_path = info.value.path(); exported = json.loads(Path(project_path).read_text())
-    assert exported['version'] == 3 and isinstance(exported['layers'][0]['mask'], str), 'v3 .moyu export omitted the editable mask'
+    assert exported['version'] == 4 and isinstance(exported['layers'][0]['mask'], str), 'v4 .moyu export omitted the editable mask'
     open_project(page, project_path)
     assert page.locator('.layer-mask-thumb').count() == 1, '.moyu import did not restore the mask control'
     assert rgba(page, 48, 40)[3] == 0, '.moyu roundtrip changed mask rendering'
@@ -251,7 +251,7 @@ def run():
             if engine == 'chromium' and width == 1440:
                 run_gif_mask(page, width); run_merge_mask(page)
             assert not errors, errors
-            print('PASS', engine, width, 'mask preview/export/history/inversion/toggle/delete/resize, .moyu v3, IndexedDB draft, PSD editable mask roundtrip + writer-failure hidden-composite fallback' + (' and masked GIF/merge undo-redo' if engine == 'chromium' and width == 1440 else ''))
+            print('PASS', engine, width, 'mask preview/export/history/inversion/toggle/delete/resize, .moyu v4, IndexedDB draft, PSD editable mask roundtrip + writer-failure hidden-composite fallback' + (' and masked GIF/merge undo-redo' if engine == 'chromium' and width == 1440 else ''))
             context.close()
         browser.close()
 

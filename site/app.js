@@ -16,20 +16,30 @@
     inspector: $('inspector'), liquifyCursor: $('liquifyCursor'),
   };
   const state = {
-    tool: 'brush', color: '#236d60', size: 18, opacity: .85, brushPreset: 'soft', pixelMode: false,
+    tool: 'brush', color: '#236d60', size: 18, opacity: .85, brushPreset: 'soft', pixelMode: false, paletteTheme: 'island',
     stabilization: 25, pressureSensitivity: 50,
     liquifyRadius: 64, liquifyStrength: 35, liquifyCursorPoint: null,
     symmetry: false, shapeStyle: 'stroke', fillTolerance: 30, sampleAllLayers: false,
     zoom: 1, panX: 0, panY: 0, baseW: 700, baseH: 525,
-    layers: [], groups: [], activeId: null, editingMask: false, maskPaintValue: 0, selectedRect: null, selectionPoints: null, selectionTransform: null, polygonPoints: null, drawing: null, panDrag: null, pointers: new Map(),
+    layers: [], groups: [], activeId: null, editingMask: false, maskPaintValue: 0, selectedRect: null, selectionPoints: null, selectionTransform: null, textGesture: null, pendingTextPoint: null, editingTextId: null, polygonPoints: null, drawing: null, panDrag: null, pointers: new Map(),
     gesture: null, spaceDown: false, dirty: false, revision: 0, saveRequested: false, saveTimer: null, db: null, savePromise: null,
     undoActions: [], redoActions: [],
     frames: [], frameIndex: 0, animLayerId: null, playing: false, playTimer: null, frameBusy: false,
     onionEnabled: false,
   };
   let nextLayerId = 1, nextGroupId = 1;
-  const paletteColors = ['#236d60','#1d3f3a','#71917d','#a8b999','#d6a679','#e28c71','#d96e62','#f0c96c','#f5e6c8','#d5e5df','#8eb2c7','#647fa0','#404d5c','#d8cbd0','#9b786d','#f8f8f2'];
+  const paletteThemes = {
+    island: ['#236d60','#1d3f3a','#71917d','#a8b999','#d6a679','#e28c71','#d96e62','#f0c96c','#f5e6c8','#d5e5df','#8eb2c7','#647fa0','#404d5c','#d8cbd0','#9b786d','#f8f8f2'],
+    sakura: ['#583f53','#8c647d','#bd8597','#e1a5ad','#f2c4c1','#f8ded4','#f8eee1','#d9c7dd','#b3b7cf','#879eb7','#6c829d','#41556f','#f3b68e','#d88978','#a95d68','#fff8f2'],
+    sunset: ['#512f48','#79435c','#a95861','#d57768','#eb9b70','#f2bd78','#f7d99c','#fff0c6','#778090','#4e6678','#527d83','#6d9b8d','#a2b894','#d0c99e','#e7b6a0','#fff9ef'],
+    garden: ['#244b3e','#397357','#5b9270','#84aa78','#adc17f','#d3d39a','#e8dfad','#f3edcf','#976c52','#b3835a','#d29b70','#e5c092','#d88d7d','#b96865','#728b9a','#f7f6e9'],
+    night: ['#101b2d','#1b2e4b','#304a6b','#406887','#4b8d9a','#57b2a3','#82d5b2','#e4e28c','#ffd479','#ffab76','#ef7d85','#c56da7','#8d76c7','#697cde','#a4b3d1','#eff5ff'],
+    cream: ['#463b35','#6e5548','#94745d','#b28c6a','#d0ac7e','#e6c995','#f1dfb5','#fbf3dd','#8b8c68','#a8aa83','#c2c6a1','#718c84','#91aaa0','#bb8f82','#d2aaa0','#fffaf0'],
+  };
+  let palettes = Object.fromEntries(Object.entries(paletteThemes).map(([key, colors]) => [key, [...colors]]));
+  let paletteColors = palettes[state.paletteTheme];
   const BLEND_MODES = ['source-over','multiply','screen','overlay','darken','lighten','color-dodge','color-burn','hard-light','soft-light','difference','exclusion'];
+  const TEXT_FONTS = { sans: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif', serif: '"Noto Serif CJK SC", "Songti SC", "SimSun", serif', rounded: '"Arial Rounded MT Bold", "PingFang SC", sans-serif', mono: 'ui-monospace, SFMono-Regular, Menlo, monospace' };
   const PSD_BLEND_TO_APP = { normal: 'source-over', multiply: 'multiply', screen: 'screen', overlay: 'overlay', darken: 'darken', lighten: 'lighten', 'color dodge': 'color-dodge', 'color burn': 'color-burn', 'hard light': 'hard-light', 'soft light': 'soft-light', difference: 'difference', exclusion: 'exclusion' };
   const defaultAdjustments = () => ({ brightness: 100, contrast: 100, saturation: 100, hue: 0, blur: 0 });
   function normalizeAdjustments(value = {}) {
@@ -48,10 +58,177 @@
     return `brightness(${a.brightness}%) contrast(${a.contrast}%) saturate(${a.saturation}%) hue-rotate(${a.hue}deg) blur(${a.blur * blurScale}px)`;
   }
 
+  function normalizeTextData(value = {}) {
+    const fontSize = Math.max(8, Math.min(512, Number(value.fontSize) || 64));
+    return {
+      text: String(value.text || '').slice(0, 2000), font: Object.prototype.hasOwnProperty.call(TEXT_FONTS, value.font) ? value.font : 'sans',
+      fontSize, weight: ['400', '600', '700'].includes(String(value.weight)) ? String(value.weight) : '400',
+      color: /^#[0-9a-f]{6}$/i.test(value.color || '') ? value.color.toLowerCase() : '#26332f',
+      align: ['left', 'center', 'right'].includes(value.align) ? value.align : 'left',
+      x: Number.isFinite(Number(value.x)) ? Number(value.x) : 0, y: Number.isFinite(Number(value.y)) ? Number(value.y) : 0,
+      scaleX: Math.max(.1, Math.min(8, Number(value.scaleX) || 1)), scaleY: Math.max(.1, Math.min(8, Number(value.scaleY) || 1)),
+      rotation: Number.isFinite(Number(value.rotation)) ? Number(value.rotation) : 0,
+      maxWidth: Math.max(120, Math.min(4096, Number(value.maxWidth) || 720)),
+    };
+  }
+  function textLayout(data) {
+    const ctx = document.createElement('canvas').getContext('2d');
+    const size = Math.max(8, Math.min(512, Number(data.fontSize) || 64));
+    ctx.font = `${data.weight || '400'} ${size}px ${TEXT_FONTS[data.font] || TEXT_FONTS.sans}`;
+    const limit = Math.max(120, Math.min(W - 24, Number(data.maxWidth) || Math.min(720, W * .78)));
+    const lines = [];
+    String(data.text || '').split('\n').forEach(paragraph => {
+      if (!paragraph) { lines.push(''); return; }
+      let line = '';
+      for (const character of paragraph) {
+        const candidate = line + character;
+        if (line && ctx.measureText(candidate).width > limit) { lines.push(line); line = character; }
+        else line = candidate;
+      }
+      lines.push(line);
+    });
+    const width = Math.max(24, ...lines.map(line => ctx.measureText(line).width)) + 8;
+    const lineHeight = size * 1.22;
+    return { ctx, lines, width, height: Math.max(lineHeight, lines.length * lineHeight), lineHeight };
+  }
+  function renderTextLayer(layer) {
+    if (!layer?.textData) return;
+    const data = normalizeTextData(layer.textData), layout = textLayout(data), ctx = layer.ctx;
+    layer.textData = data; ctx.clearRect(0, 0, W, H); ctx.save();
+    const displayWidth = layout.width * data.scaleX, displayHeight = layout.height * data.scaleY;
+    const cx = data.x + displayWidth / 2, cy = data.y + displayHeight / 2;
+    ctx.translate(cx, cy); ctx.rotate(data.rotation * Math.PI / 180); ctx.scale(data.scaleX, data.scaleY);
+    ctx.font = `${data.weight} ${data.fontSize}px ${TEXT_FONTS[data.font] || TEXT_FONTS.sans}`;
+    ctx.fillStyle = data.color; ctx.textBaseline = 'top'; ctx.textAlign = data.align;
+    const anchorX = data.align === 'left' ? -layout.width / 2 : data.align === 'right' ? layout.width / 2 : 0;
+    layout.lines.forEach((line, index) => ctx.fillText(line, anchorX, -layout.height / 2 + index * layout.lineHeight, layout.width));
+    ctx.restore();
+  }
+  function textGeometry(data) {
+    const layout = textLayout(data), width = layout.width * data.scaleX, height = layout.height * data.scaleY;
+    return { layout, width, height, cx: data.x + width / 2, cy: data.y + height / 2 };
+  }
+  function textLocalPoint(data, point) {
+    const geometry = textGeometry(data), dx = point.x - geometry.cx, dy = point.y - geometry.cy, angle = -data.rotation * Math.PI / 180;
+    return { x: dx * Math.cos(angle) - dy * Math.sin(angle), y: dx * Math.sin(angle) + dy * Math.cos(angle), ...geometry };
+  }
+  function textHandlesAt(layer, point) {
+    const data = layer?.textData; if (!data) return null;
+    const local = textLocalPoint(data, point), tolerance = 16 / Math.max(.05, els.artboard.getBoundingClientRect().width / W);
+    const hw = local.width / 2, hh = local.height / 2;
+    const handles = [
+      ['scale', -hw, -hh], ['scale', hw, -hh], ['scale', hw, hh], ['scale', -hw, hh], ['rotate', 0, -hh - 24],
+    ];
+    const match = handles.find(([mode, x, y]) => Math.hypot(local.x - x, local.y - y) <= tolerance);
+    if (match) return match[0];
+    return Math.abs(local.x) <= hw && Math.abs(local.y) <= hh ? 'move' : null;
+  }
+  function hitTextLayer(point) {
+    for (let index = state.layers.length - 1; index >= 0; index--) {
+      const layer = state.layers[index];
+      if (!layer.textData || !isLayerVisible(layer)) continue;
+      if (textHandlesAt(layer, point)) return layer;
+    }
+    return null;
+  }
+  function drawTextSelectionOverlay(layer = activeLayer()) {
+    clearOverlay(); if (state.tool !== 'text' || !layer?.textData) return;
+    const data = layer.textData, geometry = textGeometry(data), ctx = els.overlay.getContext('2d');
+    const hw = geometry.width / 2, hh = geometry.height / 2, handle = 9 / Math.max(.05, els.artboard.getBoundingClientRect().width / W);
+    ctx.save(); ctx.translate(geometry.cx, geometry.cy); ctx.rotate(data.rotation * Math.PI / 180);
+    ctx.strokeStyle = '#347d68'; ctx.fillStyle = 'rgba(62,125,103,.035)'; ctx.lineWidth = Math.max(1, handle / 6); ctx.setLineDash([7 / (handle / 9), 4 / (handle / 9)]);
+    ctx.fillRect(-hw, -hh, geometry.width, geometry.height); ctx.strokeRect(-hw, -hh, geometry.width, geometry.height); ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(0, -hh); ctx.lineTo(0, -hh - 24); ctx.stroke();
+    [[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh]].forEach(([x,y]) => { ctx.fillStyle = '#fff'; ctx.strokeStyle = '#236d60'; ctx.fillRect(x-handle/2,y-handle/2,handle,handle); ctx.strokeRect(x-handle/2,y-handle/2,handle,handle); });
+    ctx.beginPath(); ctx.arc(0, -hh - 24, handle * .65, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); ctx.strokeStyle = '#236d60'; ctx.stroke(); ctx.restore();
+  }
+  function updateTextPanel() {
+    const layer = activeLayer(), data = layer?.textData, panel = $('textPanel');
+    if (!panel) return;
+    panel.hidden = !data; if (!data) return;
+    $('textLayerStatus').textContent = `${layer.name} · ${Math.round(data.rotation)}°`;
+    $('textFont').value = data.font; $('textSize').value = String(data.fontSize); $('textWeight').value = data.weight;
+    $('textColor').value = data.color; $('textAlign').value = data.align;
+  }
+  function openTextDialog(layer = null, point = null) {
+    state.pendingTextPoint = point ? { ...point } : null; state.editingTextId = layer?.id || null;
+    $('textDialogTitle').textContent = layer ? '编辑文字图层' : '添加文字图层';
+    $('textContent').value = layer?.textData?.text || '';
+    $('textDialog').showModal(); requestAnimationFrame(() => $('textContent').focus());
+  }
+  function createTextLayer(point, text) {
+    if (!withinSurfaceBudget(W, H, maskSurfaceCount() + 1)) { toastStatus('当前画布内存保护上限已满，无法添加文字图层'); return null; }
+    const activeBefore = state.activeId, layer = makeLayer(`文字 ${state.layers.filter(item => item.textData).length + 1}`);
+    layer.textData = normalizeTextData({ text, x: Math.max(0, Math.min(W - 40, point.x)), y: Math.max(0, Math.min(H - 40, point.y)), color: state.color, maxWidth: Math.min(720, W * .78) });
+    layer.groupId = activeLayer()?.groupId || null;
+    if (layer.groupId) { const indices = state.layers.map((item, index) => item.groupId === layer.groupId ? index : -1).filter(index => index >= 0); state.layers.splice(indices.length ? indices[indices.length - 1] + 1 : state.layers.length, 0, layer); }
+    else state.layers.push(layer);
+    state.activeId = layer.id; state.editingMask = false; renderTextLayer(layer);
+    const index = state.layers.indexOf(layer); pushStructuralAction({ type: 'text-create', layer, index, activeBefore });
+    renderLayers(); renderLayerList(); updateTextPanel(); setTool('text'); drawTextSelectionOverlay(layer); scheduleSave();
+    return layer;
+  }
+  function applyTextDialog() {
+    const text = $('textContent').value;
+    if (!text.trim()) { toastStatus('请先输入文字内容'); $('textContent').focus(); return; }
+    const point = state.pendingTextPoint, editingId = state.editingTextId;
+    $('textDialog').close(); state.pendingTextPoint = null; state.editingTextId = null;
+    if (!editingId) { createTextLayer(point || { x: W / 2, y: H / 2 }, text); return; }
+    const layer = findLayer(editingId); if (!layer?.textData) return;
+    const before = { ...layer.textData }, after = normalizeTextData({ ...layer.textData, text });
+    if (before.text === after.text) return;
+    layer.textData = after; renderTextLayer(layer); pushStructuralAction({ type: 'text-data', layerId: layer.id, before, after: { ...after } });
+    renderLayers(); updateTextPanel(); renderLayerList(); drawTextSelectionOverlay(layer); scheduleSave();
+  }
+  function updateTextStyle() {
+    const layer = activeLayer(); if (!layer?.textData) return;
+    const before = { ...layer.textData }, after = normalizeTextData({ ...before, font: $('textFont').value, fontSize: Number($('textSize').value), weight: $('textWeight').value, color: $('textColor').value, align: $('textAlign').value });
+    if (Object.keys(after).every(key => after[key] === before[key])) return;
+    layer.textData = after; renderTextLayer(layer); pushStructuralAction({ type: 'text-data', layerId: layer.id, before, after: { ...after } });
+    renderLayers(); updateTextPanel(); renderLayerList(); drawTextSelectionOverlay(layer); scheduleSave();
+  }
+  function beginTextGesture(event, point) {
+    const layer = hitTextLayer(point);
+    if (!layer) { openTextDialog(null, point); return; }
+    setActive(layer.id);
+    const mode = textHandlesAt(layer, point) || 'move';
+    if (event.detail >= 2 && mode === 'move') { openTextDialog(layer); return; }
+    const data = { ...layer.textData }, geometry = textGeometry(data), local = textLocalPoint(data, point);
+    state.textGesture = { id: event.pointerId, layerId: layer.id, mode, start: point, original: data, center: { x: geometry.cx, y: geometry.cy }, initialAngle: Math.atan2(point.y - geometry.cy, point.x - geometry.cx), initialDistance: Math.max(1, Math.hypot(local.x, local.y)), moved: false };
+    drawTextSelectionOverlay(layer);
+  }
+  function updateTextGesture(point) {
+    const gesture = state.textGesture, layer = findLayer(gesture?.layerId); if (!gesture || !layer?.textData) return;
+    const original = gesture.original, next = { ...original };
+    if (gesture.mode === 'move') {
+      const geometry = textGeometry(original);
+      next.x = Math.max(0, Math.min(W - geometry.width, original.x + point.x - gesture.start.x));
+      next.y = Math.max(0, Math.min(H - geometry.height, original.y + point.y - gesture.start.y));
+    } else if (gesture.mode === 'rotate') {
+      next.rotation = original.rotation + (Math.atan2(point.y - gesture.center.y, point.x - gesture.center.x) - gesture.initialAngle) * 180 / Math.PI;
+    } else {
+      const local = textLocalPoint(original, point), ratio = Math.max(.15, Math.min(8, Math.hypot(local.x, local.y) / gesture.initialDistance));
+      const layout = textLayout(original); next.scaleX = Math.max(.1, Math.min(8, original.scaleX * ratio)); next.scaleY = Math.max(.1, Math.min(8, original.scaleY * ratio));
+      next.x = gesture.center.x - layout.width * next.scaleX / 2; next.y = gesture.center.y - layout.height * next.scaleY / 2;
+    }
+    gesture.moved ||= Math.hypot(point.x - gesture.start.x, point.y - gesture.start.y) > 1;
+    layer.textData = normalizeTextData(next); renderTextLayer(layer); renderLayers(); drawTextSelectionOverlay(layer);
+  }
+  function finishTextGesture() {
+    const gesture = state.textGesture; if (!gesture) return;
+    const layer = findLayer(gesture.layerId); state.textGesture = null;
+    if (layer?.textData && gesture.moved) {
+      const after = { ...layer.textData };
+      if (Object.keys(after).some(key => after[key] !== gesture.original[key])) pushStructuralAction({ type: 'text-data', layerId: layer.id, before: gesture.original, after });
+      renderTextLayer(layer); renderLayers(); updateTextPanel(); scheduleSave();
+    }
+    drawTextSelectionOverlay(layer);
+  }
+
   function makeLayer(name) {
     const canvas = document.createElement('canvas');
     canvas.width = W; canvas.height = H; canvas.className = 'layer-canvas'; canvas.setAttribute('aria-hidden', 'true');
-    const layer = { id: `layer-${Date.now()}-${nextLayerId++}`, name, canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }), renderCanvas: null, maskCanvas: null, maskEnabled: true, visible: true, opacity: 1, blendMode: 'source-over', adjustments: defaultAdjustments(), undo: [], redo: [] };
+    const layer = { id: `layer-${Date.now()}-${nextLayerId++}`, name, canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }), renderCanvas: null, maskCanvas: null, maskEnabled: true, visible: true, opacity: 1, blendMode: 'source-over', adjustments: defaultAdjustments(), textData: null, undo: [], redo: [] };
     return layer;
   }
   function ensureRenderCanvas(layer) {
@@ -74,7 +251,8 @@
     if (state.activeId !== id && state.selectedRect) cancelSelection();
     if (state.activeId !== id && !layer.maskCanvas) state.editingMask = false;
     state.activeId = id;
-    renderLayers(); renderLayerList(); updateHistoryButtons(); updateMaskControls();
+    renderLayers(); renderLayerList(); updateHistoryButtons(); updateMaskControls(); updateTextPanel();
+    if (state.tool === 'text') drawTextSelectionOverlay(layer);
   }
   const findGroup = (id) => state.groups.find(group => group.id === id);
   const groupForLayer = (layer) => layer?.groupId ? findGroup(layer.groupId) : null;
@@ -105,7 +283,7 @@
     els.overlay.style.zIndex = '30';
     els.layerCount.textContent = String(state.layers.length);
     updateLayerOpacityControl();
-    updateLayerSettingsControls(); updateMaskControls();
+    updateLayerSettingsControls(); updateMaskControls(); updateTextPanel();
   }
   function layerDisplayCanvas(layer) {
     if (!layer.maskCanvas || !layer.maskEnabled) { layer.canvas.className = 'layer-canvas'; releaseRenderCanvas(layer); return layer.canvas; }
@@ -127,7 +305,7 @@
     els.layerList.replaceChildren();
     const makeLayerRow = (layer, grouped = false) => {
       const row = document.createElement('div');
-      row.className = `layer-row${layer.id === state.activeId ? ' active' : ''}${isLayerVisible(layer) ? '' : ' hidden-layer'}${grouped ? ' group-child' : ''}`;
+      row.className = `layer-row${layer.id === state.activeId ? ' active' : ''}${isLayerVisible(layer) ? '' : ' hidden-layer'}${grouped ? ' group-child' : ''}${layer.textData ? ' text-layer' : ''}`;
       row.addEventListener('click', () => setActive(layer.id));
       const eye = document.createElement('button'); eye.className = 'layer-eye'; eye.type = 'button'; eye.textContent = layer.visible ? '◉' : '○'; eye.title = layer.visible ? '隐藏图层' : '显示图层';
       eye.addEventListener('click', event => { event.stopPropagation(); layer.visible = !layer.visible; renderLayers(); renderLayerList(); scheduleSave(); });
@@ -140,6 +318,7 @@
       up.addEventListener('click', event => { event.stopPropagation(); moveLayer(layer.id, 1); });
       down.addEventListener('click', event => { event.stopPropagation(); moveLayer(layer.id, -1); });
       order.append(up, down); row.append(eye, name);
+      if (layer.textData) { const badge = document.createElement('span'); badge.className = 'text-layer-badge'; badge.textContent = 'T'; badge.title = '可编辑文字图层'; row.append(badge); }
       if (layer.maskCanvas) {
         const mask = document.createElement('button'); mask.type = 'button'; mask.className = `layer-mask-thumb${layer.id === state.activeId && state.editingMask ? ' editing' : ''}`; mask.title = `编辑「${layer.name}」的蒙版`; mask.setAttribute('aria-label', `编辑${layer.name}的图层蒙版`);
         const preview = document.createElement('canvas'); preview.width = 36; preview.height = 24; preview.setAttribute('aria-hidden', 'true'); preview.getContext('2d').drawImage(layer.maskCanvas, 0, 0, 36, 24); mask.append(preview);
@@ -306,20 +485,23 @@
     $('pressureSensitivityValue').textContent = `${state.pressureSensitivity}%`;
   }
   function updateToolStatus() {
-    const toolNames = {brush:'画笔',eraser:'橡皮擦',line:'直线',rect:'矩形',ellipse:'椭圆',fill:'油漆桶',select:'矩形选区',lasso:'自由套索',polygon:'多边形套索',liquify:'液化位移笔',eyedrop:'吸管',pan:'移动画布'};
+    const toolNames = {brush:'画笔',eraser:'橡皮擦',line:'直线',rect:'矩形',ellipse:'椭圆',text:'文字',fill:'油漆桶',select:'矩形选区',lasso:'自由套索',polygon:'多边形套索',liquify:'液化位移笔',eyedrop:'吸管',pan:'移动画布'};
     const presetNames = {soft:'柔边',pencil:'铅笔',ink:'钢笔墨线',airbrush:'喷枪',marker:'马克笔',pixel:'像素笔'};
     els.toolStatus.textContent = state.tool === 'liquify' ? `液化位移 · 半径 ${state.liquifyRadius} px · ${state.liquifyStrength}%` : `${state.tool === 'brush' ? (presetNames[state.brushPreset] || '画笔') : (toolNames[state.tool] || '画笔')} · ${state.size} px`;
     updateBrushPreview();
   }
   function setTool(tool) {
     if (state.editingMask && !['brush', 'eraser'].includes(tool)) { toastStatus('蒙版编辑支持画笔和橡皮；退出蒙版后可使用其他工具'); return; }
+    const previousTool = state.tool;
     const keepPathSelection = state.selectedRect && tool === 'select' && ['lasso', 'polygon'].includes(state.tool);
     if (tool !== state.tool && (state.polygonPoints || (state.selectedRect && !keepPathSelection))) cancelSelection();
     state.tool = tool;
     els.liquifyCursor.hidden = true;
     document.querySelectorAll('[data-tool]').forEach(button => button.classList.toggle('active', button.dataset.tool === tool));
-    els.viewport.style.cursor = tool === 'pan' ? 'grab' : tool === 'eyedrop' ? 'crosshair' : 'crosshair';
+    els.viewport.style.cursor = tool === 'pan' ? 'grab' : tool === 'text' ? 'text' : tool === 'eyedrop' ? 'crosshair' : 'crosshair';
     updateToolStatus();
+    if (tool === 'text') drawTextSelectionOverlay();
+    else if (previousTool === 'text' && !state.selectedRect) clearOverlay();
   }
   function updateHistoryButtons() {
     els.undo.disabled = !state.undoActions.length;
@@ -366,6 +548,13 @@
     } else if (action.type === 'mask-enabled') {
       const layer = findLayer(action.layerId); if (!layer) { updateHistoryButtons(); return; }
       layer.maskEnabled = action.before; renderLayers(); renderLayerList(); scheduleSave();
+    } else if (action.type === 'text-data') {
+      const layer = findLayer(action.layerId); if (!layer) { updateHistoryButtons(); return; }
+      layer.textData = { ...action.before }; renderTextLayer(layer); renderLayers(); renderLayerList(); updateTextPanel(); drawTextSelectionOverlay(layer); scheduleSave();
+    } else if (action.type === 'text-create') {
+      state.layers = state.layers.filter(layer => layer !== action.layer); action.layer.canvas.remove(); releaseRenderCanvas(action.layer);
+      state.activeId = findLayer(action.activeBefore)?.id || state.layers[state.layers.length - 1]?.id; state.editingMask = false;
+      renderLayers(); renderLayerList(); updateTextPanel(); drawTextSelectionOverlay(); scheduleSave();
     } else if (action.type === 'merge') {
       const lower = findLayer(action.lowerId); if (!lower) { updateHistoryButtons(); return; }
       lower.ctx.putImageData(action.lowerBefore, 0, 0); Object.assign(lower, action.lowerMetaBefore);
@@ -388,6 +577,12 @@
     } else if (action.type === 'mask-enabled') {
       const layer = findLayer(action.layerId); if (!layer) { updateHistoryButtons(); return; }
       layer.maskEnabled = action.after; renderLayers(); renderLayerList(); scheduleSave();
+    } else if (action.type === 'text-data') {
+      const layer = findLayer(action.layerId); if (!layer) { updateHistoryButtons(); return; }
+      layer.textData = { ...action.after }; renderTextLayer(layer); renderLayers(); renderLayerList(); updateTextPanel(); drawTextSelectionOverlay(layer); scheduleSave();
+    } else if (action.type === 'text-create') {
+      state.layers.splice(Math.min(action.index, state.layers.length), 0, action.layer); state.activeId = action.layer.id;
+      renderTextLayer(action.layer); renderLayers(); renderLayerList(); updateTextPanel(); drawTextSelectionOverlay(action.layer); scheduleSave();
     } else if (action.type === 'merge') {
       const lower = findLayer(action.lowerId); if (!lower) { updateHistoryButtons(); return; }
       lower.ctx.putImageData(action.lowerAfter, 0, 0); Object.assign(lower, action.lowerMetaAfter);
@@ -412,17 +607,17 @@
     const keepAction = action => action.layerId !== layer.id && action.lowerId !== layer.id && action.upperLayer !== layer;
     state.undoActions = state.undoActions.filter(keepAction); state.redoActions = state.redoActions.filter(keepAction);
     state.layers = state.layers.filter(item => item !== layer); layer.canvas.remove(); releaseRenderCanvas(layer); state.editingMask = false;
-    state.activeId = state.layers[state.layers.length - 1].id; renderLayers(); renderLayerList(); updateHistoryButtons(); onContentChanged(activeLayer());
+    state.activeId = state.layers[state.layers.length - 1].id; renderLayers(); renderLayerList(); updateHistoryButtons(); drawTextSelectionOverlay(); onContentChanged(activeLayer());
   }
   function duplicateLayer() {
     const source = activeLayer(); if (!source) return;
     const addedSurfaces = 1 + Number(Boolean(source.maskCanvas)) + Number(Boolean(source.maskCanvas && source.maskEnabled));
     if (!withinSurfaceBudget(W, H, maskSurfaceCount() + addedSurfaces)) { toastStatus('复制图层会超过当前画布的内存保护上限'); return; }
-    const copy = makeLayer(`${source.name} 副本`); copy.ctx.drawImage(source.canvas, 0, 0); copy.opacity = source.opacity; copy.visible = source.visible; copy.blendMode = source.blendMode; copy.adjustments = { ...source.adjustments };
+    const copy = makeLayer(`${source.name} 副本`); copy.ctx.drawImage(source.canvas, 0, 0); copy.opacity = source.opacity; copy.visible = source.visible; copy.blendMode = source.blendMode; copy.adjustments = { ...source.adjustments }; copy.textData = source.textData ? { ...source.textData } : null;
     if (source.maskCanvas) { copy.maskCanvas = document.createElement('canvas'); copy.maskCanvas.width = W; copy.maskCanvas.height = H; copy.maskCanvas.getContext('2d').drawImage(source.maskCanvas, 0, 0); copy.maskEnabled = source.maskEnabled; }
     copy.groupId = source.groupId || null;
     state.layers.splice(state.layers.indexOf(source) + 1, 0, copy); state.activeId = copy.id; state.editingMask = false;
-    renderLayers(); renderLayerList(); updateHistoryButtons(); scheduleSave();
+    renderLayers(); renderLayerList(); updateHistoryButtons(); drawTextSelectionOverlay(copy); scheduleSave();
   }
   function mergeDownLayer() {
     const source = activeLayer(), sourceIndex = state.layers.indexOf(source), lower = state.layers[sourceIndex - 1];
@@ -431,6 +626,7 @@
     if (!source.visible || !lower.visible || (source.groupId && !findGroup(source.groupId)?.visible)) { toastStatus('请先显示这两个图层及其图层组，再合并'); return; }
     if (source.blendMode !== 'source-over' || lower.blendMode !== 'source-over') { toastStatus('向下合并目前要求两个图层都使用“正常”混合模式'); return; }
     if (source.id === state.animLayerId || lower.id === state.animLayerId) { toastStatus('请先结束此动画图层的帧编辑，再合并'); return; }
+    if (source.textData || lower.textData) { toastStatus('为保留文字可编辑性，含文字图层暂不支持合并'); return; }
     try {
       const action = { type: 'merge', lowerId: lower.id, upperLayer: source, upperIndex: sourceIndex, lowerBefore: lower.ctx.getImageData(0, 0, W, H), lowerMetaBefore: { opacity: lower.opacity, visible: lower.visible, blendMode: lower.blendMode, adjustments: { ...lower.adjustments }, groupId: lower.groupId || null, maskCanvas: lower.maskCanvas, maskEnabled: lower.maskEnabled }, activeBefore: state.activeId };
       const merged = document.createElement('canvas'); merged.width = W; merged.height = H;
@@ -505,8 +701,8 @@
         do {
           state.saveRequested = false;
           const revision = state.revision, layers = [];
-          for (const layer of state.layers) layers.push({ id: layer.id, name: layer.name, groupId: layer.groupId || null, opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode, adjustments: normalizeAdjustments(layer.adjustments), maskEnabled: layer.maskEnabled, mask: layer.maskCanvas?.toDataURL('image/png') || null, image: layer.canvas.toDataURL('image/png') });
-          const record = { id: 'active-work', title: els.project.value || '未命名作品', width: W, height: H, layers, groups: state.groups.map(group => ({ ...group })), activeId: state.activeId, frames: state.frames, frameIndex: state.frameIndex, animLayerId: state.animLayerId, fps: Number($('fpsSelect').value), color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode, stabilization: state.stabilization, pressureSensitivity: state.pressureSensitivity, liquifyRadius: state.liquifyRadius, liquifyStrength: state.liquifyStrength, symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers, updated: Date.now() };
+          for (const layer of state.layers) layers.push({ id: layer.id, name: layer.name, groupId: layer.groupId || null, opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode, adjustments: normalizeAdjustments(layer.adjustments), textData: layer.textData ? { ...layer.textData } : null, maskEnabled: layer.maskEnabled, mask: layer.maskCanvas?.toDataURL('image/png') || null, image: layer.canvas.toDataURL('image/png') });
+          const record = { id: 'active-work', title: els.project.value || '未命名作品', width: W, height: H, layers, groups: state.groups.map(group => ({ ...group })), activeId: state.activeId, frames: state.frames, frameIndex: state.frameIndex, animLayerId: state.animLayerId, fps: Number($('fpsSelect').value), color: state.color, paletteTheme: state.paletteTheme, palettes: Object.fromEntries(Object.entries(palettes).map(([key, colors]) => [key, [...colors]])), size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode, stabilization: state.stabilization, pressureSensitivity: state.pressureSensitivity, liquifyRadius: state.liquifyRadius, liquifyStrength: state.liquifyStrength, symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers, updated: Date.now() };
           await new Promise((resolve, reject) => { const tx = state.db.transaction('works', 'readwrite'); tx.objectStore('works').put(record); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
           if (state.revision !== revision) state.saveRequested = true;
           if (!state.saveRequested) { state.dirty = false; setStatus('已保存在本机', true); }
@@ -548,13 +744,16 @@
     const surfaceCount = documentSurfaceCount(state.layers, state.frames.length);
     if (!withinSurfaceBudget(width, height, surfaceCount)) { toastStatus('当前图层、蒙版、合成缓存或动画帧较多，请减小画布尺寸'); return false; }
     if (width === W && height === H) { $('canvasSizeDialog').close(); return true; }
-    const oldWidth = W, oldHeight = H;
+    const oldWidth = W, oldHeight = H, offsetX = Math.round((width - W) / 2), offsetY = Math.round((height - H) / 2);
     state.layers.forEach(releaseRenderCanvas);
     for (const layer of state.layers) {
       const copy = document.createElement('canvas'); copy.width = oldWidth; copy.height = oldHeight; copy.getContext('2d').drawImage(layer.canvas, 0, 0);
       layer.canvas.width = width; layer.canvas.height = height; layer.ctx = layer.canvas.getContext('2d', { willReadFrequently: true });
-      if (preserve) layer.ctx.drawImage(copy, Math.round((width - oldWidth) / 2), Math.round((height - oldHeight) / 2));
+      if (preserve) layer.ctx.drawImage(copy, offsetX, offsetY);
       copy.width = 0; copy.height = 0;
+      if (layer.textData) {
+        layer.textData = preserve ? { ...layer.textData, x: layer.textData.x + offsetX, y: layer.textData.y + offsetY } : null;
+      }
       if (layer.maskCanvas) {
         const maskCopy = document.createElement('canvas'); maskCopy.width = oldWidth; maskCopy.height = oldHeight; maskCopy.getContext('2d').drawImage(layer.maskCanvas, 0, 0);
         layer.maskCanvas.width = width; layer.maskCanvas.height = height;
@@ -566,12 +765,13 @@
       layer.undo.length = 0; layer.redo.length = 0;
     }
     setBackingDimensions(width, height);
+    state.layers.forEach(layer => { if (layer.textData) renderTextLayer(layer); });
     try {
       state.frames = await Promise.all(state.frames.map(frame => resizeFrameSource(frame.src, oldWidth, oldHeight, width, height, preserve).then(src => ({ ...frame, src }))));
       const animationLayer = findLayer(state.animLayerId);
       if (animationLayer && state.frames[state.frameIndex]) await loadDataUrlToCanvas(state.frames[state.frameIndex].src, animationLayer.canvas);
     } catch (err) { console.warn('调整动画帧尺寸失败', err); toastStatus('部分动画帧未能调整'); }
-    clearHistory(); cancelSelection(); renderLayers(); renderLayerList(); renderFrames(); renderOnion(); updateHistoryButtons();
+    clearHistory(); cancelSelection(); renderLayers(); renderLayerList(); renderFrames(); renderOnion(); updateHistoryButtons(); drawTextSelectionOverlay();
     fitToScreen.resetView = true; fitToScreen(); markDirty();
     $('canvasSizeDialog').close(); toastStatus(`画布已调整为 ${width} × ${height}`); return true;
   }
@@ -596,10 +796,11 @@
       if (validSavedDimensions) setBackingDimensions(savedWidth, savedHeight);
       state.layers.forEach(layer => { layer.canvas.remove(); releaseRenderCanvas(layer); }); state.layers = []; state.editingMask = false; state.groups = Array.isArray(record.groups) ? record.groups.filter(group => group && typeof group.id === 'string').slice(0, 40).map(group => ({ id: group.id, name: String(group.name || '图层组').slice(0, 24), visible: group.visible !== false, collapsed: Boolean(group.collapsed) })) : [];
       for (const meta of record.layers) {
-        const layer = makeLayer(meta.name || '图层'); layer.id = meta.id; layer.opacity = meta.opacity ?? 1; layer.visible = meta.visible !== false;
+        const layer = makeLayer(meta.name || '图层'); layer.id = meta.id; layer.opacity = meta.opacity ?? 1; layer.visible = meta.visible !== false; layer.textData = meta.textData && typeof meta.textData === 'object' ? normalizeTextData(meta.textData) : null;
         layer.groupId = state.groups.some(group => group.id === meta.groupId) ? meta.groupId : null; layer.blendMode = BLEND_MODES.includes(meta.blendMode) ? meta.blendMode : 'source-over'; layer.adjustments = normalizeAdjustments(meta.adjustments); layer.maskEnabled = meta.maskEnabled !== false;
         if (typeof meta.image === 'string') await loadDataUrlToCanvas(meta.image, layer.canvas);
         else await loadBlobToCanvas(meta.blob, layer.canvas);
+        if (layer.textData) renderTextLayer(layer);
         if (typeof meta.mask === 'string' && meta.mask.startsWith('data:image/')) { layer.maskCanvas = document.createElement('canvas'); layer.maskCanvas.width = W; layer.maskCanvas.height = H; await loadDataUrlToCanvas(meta.mask, layer.maskCanvas); }
         state.layers.push(layer);
       }
@@ -607,7 +808,15 @@
       els.project.value = record.title || '未命名作品'; state.frames = Array.isArray(record.frames) ? record.frames : [];
       state.frameIndex = Math.min(record.frameIndex || 0, Math.max(0, state.frames.length - 1)); state.animLayerId = record.animLayerId || null;
       $('fpsSelect').value = ['2', '4', '6', '8', '12'].includes(String(record.fps)) ? String(record.fps) : '4';
-      if (record.color) setColor(record.color); if (record.size) { state.size = record.size; els.size.value = String(state.size); els.sizeValue.textContent = `${state.size} px`; }
+      if (record.palettes && typeof record.palettes === 'object') {
+        palettes = Object.fromEntries(Object.keys(paletteThemes).map(key => {
+          const saved = Array.isArray(record.palettes[key]) ? record.palettes[key].filter(color => /^#[0-9a-f]{6}$/i.test(color)).slice(0, 16) : [];
+          return [key, saved.length ? saved : [...paletteThemes[key]]];
+        }));
+      }
+      state.paletteTheme = Object.prototype.hasOwnProperty.call(paletteThemes, record.paletteTheme) ? record.paletteTheme : 'island';
+      paletteColors = palettes[state.paletteTheme]; $('paletteTheme').value = state.paletteTheme;
+      if (record.color) setColor(record.color); renderPalette(); if (record.size) { state.size = record.size; els.size.value = String(state.size); els.sizeValue.textContent = `${state.size} px`; }
       if (record.opacity) { state.opacity = record.opacity; els.opacity.value = String(Math.round(state.opacity * 100)); els.opacityValue.textContent = `${Math.round(state.opacity * 100)}%`; }
       state.brushPreset = ['soft', 'pencil', 'ink', 'airbrush', 'marker', 'pixel'].includes(record.brushPreset) ? record.brushPreset : 'soft';
       state.stabilization = Math.max(0, Math.min(100, Number(record.stabilization ?? 25)));
@@ -954,8 +1163,15 @@
     if (state.polygonPoints?.length >= 3) commitPathSelection(state.polygonPoints); else { toastStatus('多边形至少需要三个顶点'); drawPolygonPreview(); }
   }
   function beginOperation(event) {
-    const point = pointFromEvent(event), layer = activeLayer();
+    const point = pointFromEvent(event); let layer = activeLayer();
     els.cursor.textContent = `${Math.round(point.x)} × ${Math.round(point.y)} px`;
+    if (state.tool === 'text') { beginTextGesture(event, point); return; }
+    if (layer?.textData && ['brush', 'eraser', 'line', 'rect', 'ellipse', 'fill', 'liquify'].includes(state.tool)) {
+      layer = addLayer(`图层 ${state.layers.length + 1}`); if (!layer) return;
+      toastStatus('已新建普通图层，文字仍保持可编辑');
+    } else if (layer?.textData && ['select', 'lasso', 'polygon'].includes(state.tool)) {
+      toastStatus('文字图层请用文字工具变换；像素选区请先新建普通图层'); return;
+    }
     if (state.tool === 'pan' || state.spaceDown || event.button === 1) { state.panDrag = { id: event.pointerId, start: cssPoint(event), panX: state.panX, panY: state.panY }; els.viewport.style.cursor = 'grabbing'; return; }
     if (state.tool === 'eyedrop') { sampleColor(point.x, point.y); return; }
     if (state.tool === 'fill') { pushUndo(layer); floodFill(point.x, point.y); return; }
@@ -992,6 +1208,7 @@
       state.panX = state.gesture.panX + centerX - state.gesture.centerX; state.panY = state.gesture.panY + centerY - state.gesture.centerY; applyView(); return;
     }
     if (state.panDrag?.id === event.pointerId) { const p = cssPoint(event); state.panX = state.panDrag.panX + p.x - state.panDrag.start.x; state.panY = state.panDrag.panY + p.y - state.panDrag.start.y; applyView(); return; }
+    if (state.textGesture?.id === event.pointerId) { updateTextGesture(point); return; }
     const drawing = state.drawing; if (!drawing || drawing.id !== event.pointerId) return;
     if (drawing.tool === 'select') { paintSelection(drawing.start, point); return; }
     if (drawing.tool === 'lasso') {
@@ -1013,6 +1230,7 @@
   function finishOperation(event) {
     if (state.pointers.size >= 2) { state.gesture = null; state.pointers.delete(event.pointerId); return; }
     if (state.panDrag?.id === event.pointerId) { state.panDrag = null; els.viewport.style.cursor = state.tool === 'pan' ? 'grab' : 'crosshair'; return; }
+    if (state.textGesture?.id === event.pointerId) { updateTextGesture(pointFromEvent(event)); finishTextGesture(); state.pointers.delete(event.pointerId); return; }
     const drawing = state.drawing; if (!drawing || drawing.id !== event.pointerId) { state.pointers.delete(event.pointerId); return; }
     const point = pointFromEvent(event), layer = drawing.layer || activeLayer();
     if (['line', 'rect', 'ellipse'].includes(drawing.tool)) { const end = constrainedShapeEnd(drawing.start, point, drawing.tool, event.shiftKey); clearOverlay(); drawShape(layer.ctx, drawing.tool, drawing.start, end, false); onContentChanged(layer); }
@@ -1034,6 +1252,7 @@
     state.drawing = null; state.pointers.delete(event.pointerId);
   }
   function finishDrawingForGesture() {
+    if (state.textGesture) finishTextGesture();
     const drawing = state.drawing; if (!drawing) return;
     const layer = drawing.layer || activeLayer();
     if (['line', 'rect', 'ellipse'].includes(drawing.tool) && layer) {
@@ -1222,14 +1441,14 @@
       if (maskSurfaceCount() * W * H > 40_000_000) return toastStatus('工程像素总量超过导出上限，请减少图层、蒙版或帧数');
       saveFrameCurrent();
       const project = {
-        format: 'moyu-artboard', version: 3, title: els.project.value || '未命名作品', width: W, height: H,
+        format: 'moyu-artboard', version: 4, title: els.project.value || '未命名作品', width: W, height: H,
         color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode,
         stabilization: state.stabilization, pressureSensitivity: state.pressureSensitivity,
         liquifyRadius: state.liquifyRadius, liquifyStrength: state.liquifyStrength,
         symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers,
         activeId: state.activeId, animLayerId: state.animLayerId, frameIndex: state.frameIndex, fps: Number($('fpsSelect').value),
         groups: state.groups.map(group => ({ ...group })),
-        layers: state.layers.map(layer => ({ id: layer.id, name: layer.name, groupId: layer.groupId || null, opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode, adjustments: normalizeAdjustments(layer.adjustments), maskEnabled: layer.maskEnabled, mask: layer.maskCanvas?.toDataURL('image/png') || null, image: layer.canvas.toDataURL('image/png') })),
+        layers: state.layers.map(layer => ({ id: layer.id, name: layer.name, groupId: layer.groupId || null, opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode, adjustments: normalizeAdjustments(layer.adjustments), textData: layer.textData ? { ...layer.textData } : null, maskEnabled: layer.maskEnabled, mask: layer.maskCanvas?.toDataURL('image/png') || null, image: layer.canvas.toDataURL('image/png') })),
         frames: state.frames.map(frame => ({ src: frame.src })), exportedAt: new Date().toISOString(),
       };
       const blob = new Blob([JSON.stringify(project)], { type: 'application/json' });
@@ -1451,7 +1670,7 @@
     if (file.size > 80 * 1024 * 1024) { toastStatus('工程文件超过 80 MB，无法在此浏览器打开'); return; }
     try {
       const project = JSON.parse(await file.text());
-      if (project.format !== 'moyu-artboard' || ![1, 2, 3].includes(project.version)) throw new Error('这不是受支持的墨屿工程文件');
+      if (project.format !== 'moyu-artboard' || ![1, 2, 3, 4].includes(project.version)) throw new Error('这不是受支持的墨屿工程文件');
       const width = Number(project.width), height = Number(project.height);
       if (!Number.isInteger(width) || !Number.isInteger(height) || width < 64 || height < 64 || width > 4096 || height > 4096) throw new Error('工程画布尺寸无效');
       if (!Array.isArray(project.layers) || !project.layers.length || project.layers.length > 40) throw new Error('工程图层数量无效（最多支持 40 层）');
@@ -1472,12 +1691,13 @@
         const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
         canvas.className = 'layer-canvas'; canvas.setAttribute('aria-hidden', 'true');
         await loadDataUrlToCanvas(meta.image, canvas, width, height);
-        const layer = { id: String(meta.id || `layer-import-${Date.now()}-${layers.length}`), name: String(meta.name || `图层 ${layers.length + 1}`).slice(0, 24), groupId: groups.some(group => group.id === meta.groupId) ? meta.groupId : null, canvas, renderCanvas: null, maskCanvas: null, maskEnabled: meta.maskEnabled !== false, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: meta.visible !== false, opacity: Math.max(0, Math.min(1, Number(meta.opacity ?? 1))), blendMode: BLEND_MODES.includes(meta.blendMode) ? meta.blendMode : 'source-over', adjustments: normalizeAdjustments(meta.adjustments), undo: [], redo: [] };
+        const layer = { id: String(meta.id || `layer-import-${Date.now()}-${layers.length}`), name: String(meta.name || `图层 ${layers.length + 1}`).slice(0, 24), groupId: groups.some(group => group.id === meta.groupId) ? meta.groupId : null, canvas, renderCanvas: null, maskCanvas: null, maskEnabled: meta.maskEnabled !== false, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: meta.visible !== false, opacity: Math.max(0, Math.min(1, Number(meta.opacity ?? 1))), blendMode: BLEND_MODES.includes(meta.blendMode) ? meta.blendMode : 'source-over', adjustments: normalizeAdjustments(meta.adjustments), textData: meta.textData && typeof meta.textData === 'object' ? normalizeTextData(meta.textData) : null, undo: [], redo: [] };
         if (typeof meta.mask === 'string') { layer.maskCanvas = document.createElement('canvas'); layer.maskCanvas.width = width; layer.maskCanvas.height = height; await loadDataUrlToCanvas(meta.mask, layer.maskCanvas, width, height); }
         layers.push(layer);
       }
       const previousLayers = state.layers;
       setBackingDimensions(width, height);
+      layers.forEach(layer => { if (layer.textData) renderTextLayer(layer); });
       previousLayers.forEach(layer => { layer.canvas.remove(); releaseRenderCanvas(layer); }); state.layers = layers; state.groups = groups; clearHistory(); state.editingMask = false;
       state.activeId = layers.some(layer => layer.id === project.activeId) ? project.activeId : layers[layers.length - 1].id;
       state.animLayerId = layers.some(layer => layer.id === project.animLayerId) ? project.animLayerId : null;
@@ -1497,7 +1717,7 @@
       state.opacity = Math.max(.05, Math.min(1, Number(project.opacity) || .85)); els.opacity.value = String(Math.round(state.opacity * 100)); els.opacityValue.textContent = `${Math.round(state.opacity * 100)}%`;
       els.project.value = String(project.title || '未命名作品').slice(0, 40);
       if (state.animLayerId && state.frames[state.frameIndex]) await loadDataUrlToCanvas(state.frames[state.frameIndex].src, findLayer(state.animLayerId).canvas);
-      cancelSelection(); renderLayers(); renderLayerList(); updateHistoryButtons(); renderFrames(); renderOnion(); updateToolStatus(); els.hint.classList.add('hidden');
+      cancelSelection(); renderLayers(); renderLayerList(); updateHistoryButtons(); renderFrames(); renderOnion(); updateToolStatus(); drawTextSelectionOverlay(); els.hint.classList.add('hidden');
       state.dirty = false; scheduleSave(); toastStatus('工程已打开，正在保存到本机');
     } catch (err) { console.warn('工程导入失败', err); toastStatus(err.message || '工程文件无法打开'); }
   }
@@ -1589,7 +1809,12 @@
   document.querySelectorAll('[data-tool]').forEach(button => button.addEventListener('click', () => setTool(button.dataset.tool)));
   els.colorPicker.addEventListener('input', () => { setColor(els.colorPicker.value); scheduleSave(); });
   els.hex.addEventListener('change', () => { setColor(`#${els.hex.value.trim().replace(/^#/, '')}`); scheduleSave(); });
-  $('addSwatch').addEventListener('click', () => { if (!paletteColors.includes(state.color)) { paletteColors.unshift(state.color); paletteColors.pop(); renderPalette(); scheduleSave(); } });
+  $('paletteTheme').addEventListener('change', event => {
+    const key = event.target.value;
+    if (!Object.prototype.hasOwnProperty.call(paletteThemes, key)) return;
+    state.paletteTheme = key; paletteColors = palettes[key]; renderPalette(); scheduleSave();
+  });
+  $('addSwatch').addEventListener('click', () => { if (!paletteColors.includes(state.color)) { paletteColors.unshift(state.color); paletteColors.pop(); palettes[state.paletteTheme] = paletteColors; renderPalette(); scheduleSave(); } });
   $('swapColors').addEventListener('click', () => { setColor(state.color === '#ffffff' ? '#236d60' : '#ffffff'); scheduleSave(); });
   els.size.addEventListener('input', () => { state.size = Number(els.size.value); els.sizeValue.textContent = `${state.size} px`; updateToolStatus(); scheduleSave(); });
   els.opacity.addEventListener('input', () => { state.opacity = Number(els.opacity.value) / 100; els.opacityValue.textContent = `${els.opacity.value}%`; scheduleSave(); });
@@ -1602,6 +1827,25 @@
   $('shapeStyle').addEventListener('change', event => { state.shapeStyle = event.target.value; scheduleSave(); });
   $('fillTolerance').addEventListener('input', event => { state.fillTolerance = Number(event.target.value); $('fillToleranceValue').textContent = String(state.fillTolerance); scheduleSave(); });
   $('sampleAllLayers').addEventListener('change', event => { state.sampleAllLayers = event.target.checked; scheduleSave(); });
+  $('editTextContent').addEventListener('click', () => { const layer = activeLayer(); if (layer?.textData) openTextDialog(layer); });
+  ['textFont', 'textSize', 'textWeight', 'textColor', 'textAlign'].forEach(id => $(id).addEventListener('change', updateTextStyle));
+  const rotateText = delta => {
+    const layer = activeLayer(); if (!layer?.textData) return;
+    const before = { ...layer.textData }, after = { ...before, rotation: before.rotation + delta };
+    layer.textData = after; renderTextLayer(layer); pushStructuralAction({ type: 'text-data', layerId: layer.id, before, after: { ...after } });
+    renderLayers(); updateTextPanel(); drawTextSelectionOverlay(layer); scheduleSave();
+  };
+  $('rotateTextLeft').addEventListener('click', () => rotateText(-15)); $('rotateTextRight').addEventListener('click', () => rotateText(15));
+  $('resetTextTransform').addEventListener('click', () => {
+    const layer = activeLayer(); if (!layer?.textData) return;
+    const before = { ...layer.textData }, layout = textLayout(before), after = { ...before, scaleX: 1, scaleY: 1, rotation: 0, x: Math.max(0, (W - layout.width) / 2), y: Math.max(0, (H - layout.height) / 2) };
+    layer.textData = after; renderTextLayer(layer); pushStructuralAction({ type: 'text-data', layerId: layer.id, before, after: { ...after } });
+    renderLayers(); updateTextPanel(); drawTextSelectionOverlay(layer); scheduleSave();
+  });
+  $('applyTextDialog').addEventListener('click', applyTextDialog); $('cancelTextDialog').addEventListener('click', () => $('textDialog').close()); $('closeTextDialog').addEventListener('click', () => $('textDialog').close());
+  $('textDialog').addEventListener('click', event => { if (event.target === $('textDialog')) $('textDialog').close(); });
+  $('textContent').addEventListener('keydown', event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); applyTextDialog(); } });
+  $('textDialog').addEventListener('close', () => { state.pendingTextPoint = null; state.editingTextId = null; });
   $('addLayer').addEventListener('click', () => addLayer()); $('addGroup').addEventListener('click', createGroup); $('deleteLayer').addEventListener('click', deleteLayer); $('duplicateLayer').addEventListener('click', duplicateLayer); $('mergeDownLayer').addEventListener('click', mergeDownLayer);
   $('addMaskBtn').addEventListener('click', addLayerMask); $('editMaskBtn').addEventListener('click', () => setMaskEditing(!state.editingMask));
   $('maskHideBtn').addEventListener('click', () => { state.maskPaintValue = 0; updateMaskControls(); }); $('maskShowBtn').addEventListener('click', () => { state.maskPaintValue = 255; updateMaskControls(); });
@@ -1636,6 +1880,7 @@
   $('rotateSelectionBtn').addEventListener('click', rotateSelection);
   $('deleteSelectionBtn').addEventListener('click', clearSelectedPixels);
   $('helpBtn').addEventListener('click', () => els.dialog.showModal()); els.dialog.querySelectorAll('[data-close-dialog]').forEach(button => button.addEventListener('click', () => els.dialog.close()));
+  $('installBtn').addEventListener('click', () => els.dialog.showModal());
   $('helpFromInspector').addEventListener('click', () => { els.inspector.classList.remove('open'); els.dialog.showModal(); });
   els.dialog.addEventListener('click', event => { if (event.target === els.dialog) els.dialog.close(); });
   const canvasSizeDialog = $('canvasSizeDialog');
@@ -1659,7 +1904,7 @@
     if ((event.metaKey || event.ctrlKey) && key === 'z') { event.preventDefault(); if (event.shiftKey) redo(); else undo(); return; }
     if ((event.metaKey || event.ctrlKey) && key === 'y') { event.preventDefault(); redo(); return; }
     if (!event.metaKey && !event.ctrlKey) {
-      const map = {b:'brush',e:'eraser',f:'fill',r:'rect',o:'ellipse',l:'line',m:'select',q:'lasso',p:'polygon',w:'liquify',i:'eyedrop',v:'pan'};
+      const map = {b:'brush',e:'eraser',f:'fill',r:'rect',o:'ellipse',t:'text',l:'line',m:'select',q:'lasso',p:'polygon',w:'liquify',i:'eyedrop',v:'pan'};
       if (map[key]) setTool(map[key]);
       if (key === 'delete' || key === 'backspace') clearSelectedPixels();
       if (key === 'enter' && state.polygonPoints) finishPolygonSelection();
@@ -1672,6 +1917,11 @@
   window.addEventListener('beforeunload', () => { if (state.frames.length) saveFrameCurrent(); });
 
   async function init() {
+    const ua = navigator.userAgent || '';
+    const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isSafari = /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
+    const isStandalone = navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+    $('installBtn').hidden = !(isIOS && isSafari && !isStandalone);
     const first = makeLayer('图层 1'); state.layers.push(first); state.activeId = first.id;
     renderLayers(); renderLayerList(); renderPalette(); setColor(state.color);
     els.size.value = String(state.size); els.sizeValue.textContent = `${state.size} px`; els.opacity.value = String(Math.round(state.opacity * 100)); els.opacityValue.textContent = `${Math.round(state.opacity * 100)}%`;
