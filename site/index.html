@@ -43,7 +43,9 @@
           <button class="tool-button" data-tool="rect" title="矩形 (R)" aria-label="矩形"><span class="tool-glyph">□</span><span>矩形</span></button>
           <button class="tool-button" data-tool="ellipse" title="椭圆 (O)" aria-label="椭圆"><span class="tool-glyph">◯</span><span>椭圆</span></button>
           <button class="tool-button" data-tool="fill" title="油漆桶 (F)" aria-label="填充"><span class="tool-glyph">▨</span><span>填充</span></button>
-          <button class="tool-button" data-tool="select" title="矩形选区 (M)" aria-label="矩形选区"><span class="tool-glyph">▧</span><span>选区</span></button>
+          <button class="tool-button" data-tool="select" title="矩形选区 (M)" aria-label="矩形选区"><span class="tool-glyph">▧</span><span>矩形</span></button>
+          <button class="tool-button" data-tool="lasso" title="自由套索 (Q)" aria-label="自由套索"><span class="tool-glyph">〰</span><span>套索</span></button>
+          <button class="tool-button" data-tool="polygon" title="多边形套索 (P)；点击完成按钮闭合" aria-label="多边形套索"><span class="tool-glyph">⬠</span><span>多边形</span></button>
           <button class="tool-button" data-tool="eyedrop" title="吸管 (I)" aria-label="吸管"><span class="tool-glyph">⌖</span><span>吸管</span></button>
           <button class="tool-button" data-tool="pan" title="移动画布 (空格)" aria-label="移动画布"><span class="tool-glyph">✥</span><span>移动</span></button>
         </div>
@@ -57,7 +59,7 @@
       <section class="canvas-zone" aria-label="绘画画布">
         <div class="canvas-header">
           <div class="canvas-caption"><span class="canvas-status"></span><strong>画布</strong><span class="canvas-dimensions" id="dimensionLabel">1200 × 900 px</span></div>
-          <div class="canvas-actions"><button class="text-button" id="canvasSizeBtn">画布尺寸</button><button class="text-button" id="fitBtn">适合屏幕</button><button class="text-button" id="rotateSelectionBtn" title="顺时针旋转 90°" hidden>旋转 90°</button><button class="text-button" id="deleteSelectionBtn" hidden>删除选区</button><button class="text-button" id="clearSelectionBtn" hidden>取消选区</button><button class="text-button" id="importBtn">＋ 导入图片</button><input type="file" id="imageInput" accept="image/*" hidden></div>
+          <div class="canvas-actions"><button class="text-button" id="canvasSizeBtn">画布尺寸</button><button class="text-button" id="fitBtn">适合屏幕</button><button class="text-button" id="finishPolygonBtn" hidden>完成多边形</button><button class="text-button" id="rotateSelectionBtn" title="顺时针旋转 90°" hidden>旋转 90°</button><button class="text-button" id="deleteSelectionBtn" hidden>删除选区</button><button class="text-button" id="clearSelectionBtn" hidden>取消选区</button><button class="text-button" id="importBtn">＋ 导入图片</button><input type="file" id="imageInput" accept="image/*" hidden></div>
         </div>
         <div class="viewport" id="viewport" aria-label="绘画区域，支持触摸绘制与双指缩放">
           <div class="artboard" id="artboard">
@@ -86,6 +88,7 @@
           <div class="brush-preview-wrap"><div class="brush-preview" id="brushPreview"></div><span id="brushPreviewLabel">柔边圆头</span></div>
           <label class="slider-label"><span>大小</span><span class="slider-value" id="sizeValue">18 px</span><input type="range" id="sizeSlider" min="1" max="500" value="18"></label>
           <label class="slider-label"><span>不透明度</span><span class="slider-value" id="opacityValue">85%</span><input type="range" id="opacitySlider" min="5" max="100" value="85"></label>
+          <p class="pressure-note">兼容数位笔压力控制笔宽；鼠标和手指使用固定笔宽。</p>
           <div class="brush-presets" id="brushPresets" hidden><button data-preset="soft">柔边圆头</button><button data-preset="pencil">铅笔</button><button data-preset="marker">马克笔</button><button data-preset="pixel">像素笔</button></div>
           <label class="select-label"><span>形状样式</span><select id="shapeStyle"><option value="stroke">描边</option><option value="fill">填充</option><option value="both">填充＋描边</option></select></label>
         </section>
@@ -95,11 +98,12 @@
           <label class="check-label"><input type="checkbox" id="sampleAllLayers"><span>采样所有可见图层</span></label>
         </section>
         <section class="panel-section layer-section">
-          <div class="section-heading"><div class="layer-title"><h2>图层</h2><span class="layer-count" id="layerCount">1</span></div><button class="add-layer" id="addLayer" title="新建图层">＋</button></div>
+          <div class="section-heading"><div class="layer-title"><h2>图层</h2><span class="layer-count" id="layerCount">1</span></div><div class="layer-add-actions"><button class="add-layer" id="addGroup" title="新建图层组">▣</button><button class="add-layer" id="addLayer" title="新建图层">＋</button></div></div>
           <div class="layer-controls"><label>当前图层不透明度 <span id="layerOpacityValue">100%</span></label><input type="range" id="layerOpacitySlider" min="0" max="100" value="100"></div>
           <label class="select-label blend-label"><span>混合模式</span><select id="layerBlendMode" aria-label="当前图层混合模式"><option value="source-over">正常</option><option value="multiply">正片叠底</option><option value="screen">滤色</option><option value="overlay">叠加</option><option value="darken">变暗</option><option value="lighten">变亮</option><option value="color-dodge">颜色减淡</option><option value="color-burn">颜色加深</option><option value="hard-light">强光</option><option value="soft-light">柔光</option><option value="difference">差值</option><option value="exclusion">排除</option></select></label>
           <div class="layer-list" id="layerList"></div>
-          <div class="layer-footer"><button id="duplicateLayer">复制图层</button><button id="deleteLayer">删除图层</button></div>
+          <div class="layer-group-tools"><select id="layerGroupTarget" aria-label="选择图层组"><option value="">未分组</option></select><button id="applyLayerGroup">移入组</button><button id="ungroupLayer">移出组</button></div>
+          <div class="layer-footer"><button id="duplicateLayer">复制图层</button><button id="mergeDownLayer">向下合并</button><button id="deleteLayer">删除图层</button></div>
         </section>
         <details class="panel-section adjustment-panel" id="adjustmentPanel">
           <summary><span><strong>图像调整</strong><small>非破坏性 · 当前图层</small></span><span class="summary-mark">＋</span></summary>

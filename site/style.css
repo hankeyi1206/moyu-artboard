@@ -78,3 +78,21 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{ou
   .project-actions button{min-height:36px;font-size:9px}
 }
 @media(max-width:420px){.project-actions{gap:4px}.project-actions button{padding-left:3px;padding-right:3px;font-size:8px}}
+
+.layer-add-actions{display:flex;align-items:center;gap:5px}
+.layer-list{gap:4px}
+.layer-group-row{min-height:36px;display:flex;align-items:center;gap:5px;padding:4px 5px;border:1px solid #dce9df;border-radius:8px;background:#f7faf7;color:#61736a}
+.layer-group-row.collapsed{margin-bottom:1px}
+.group-collapse,.group-eye,.group-ungroup{flex:none;border:0;background:transparent;color:#788a80;padding:2px 3px;font:inherit;font-size:10px;cursor:pointer}
+.group-eye{width:20px}
+.group-name{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--teal);font:600 9px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+.group-ungroup{color:#a0aaa3}
+.layer-row.group-child{margin-left:13px;padding-left:4px;border-left:2px solid #dfece3}
+.layer-group-tools{display:flex;gap:5px;margin-top:8px}
+.layer-group-tools select{flex:1;min-width:0;border:1px solid var(--line);border-radius:7px;background:white;color:#60736a;padding:6px;font:9px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+.layer-group-tools button{border:1px solid var(--line);border-radius:7px;background:#fbfcfa;color:#718078;padding:5px 6px;font:600 8px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;white-space:nowrap;cursor:pointer}
+.layer-group-tools button:hover{border-color:#9ac4ad;color:var(--teal)}
+.layer-footer{gap:5px}
+.layer-footer button{font-size:8px;white-space:nowrap}
+.pressure-note{margin:-4px 0 3px;color:#a1aaa4;font-size:8px;line-height:1.5}
+@media(max-width:420px){.layer-group-tools{gap:3px}.layer-group-tools button{padding:5px 4px;font-size:7px}.layer-footer button{font-size:7px}}

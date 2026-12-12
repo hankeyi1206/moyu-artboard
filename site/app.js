@@ -19,12 +19,13 @@
     tool: 'brush', color: '#236d60', size: 18, opacity: .85, brushPreset: 'soft', pixelMode: false,
     symmetry: false, shapeStyle: 'stroke', fillTolerance: 30, sampleAllLayers: false,
     zoom: 1, panX: 0, panY: 0, baseW: 700, baseH: 525,
-    layers: [], activeId: null, selectedRect: null, selectionTransform: null, drawing: null, panDrag: null, pointers: new Map(),
+    layers: [], groups: [], activeId: null, selectedRect: null, selectionPoints: null, selectionTransform: null, polygonPoints: null, drawing: null, panDrag: null, pointers: new Map(),
     gesture: null, spaceDown: false, dirty: false, revision: 0, saveRequested: false, saveTimer: null, db: null, savePromise: null,
+    undoActions: [], redoActions: [],
     frames: [], frameIndex: 0, animLayerId: null, playing: false, playTimer: null, frameBusy: false,
     onionEnabled: false,
   };
-  let nextLayerId = 1;
+  let nextLayerId = 1, nextGroupId = 1;
   const paletteColors = ['#236d60','#1d3f3a','#71917d','#a8b999','#d6a679','#e28c71','#d96e62','#f0c96c','#f5e6c8','#d5e5df','#8eb2c7','#647fa0','#404d5c','#d8cbd0','#9b786d','#f8f8f2'];
   const BLEND_MODES = ['source-over','multiply','screen','overlay','darken','lighten','color-dodge','color-burn','hard-light','soft-light','difference','exclusion'];
   const defaultAdjustments = () => ({ brightness: 100, contrast: 100, saturation: 100, hue: 0, blur: 0 });
@@ -58,11 +59,25 @@
     state.activeId = id;
     renderLayers(); renderLayerList(); updateHistoryButtons();
   }
+  const findGroup = (id) => state.groups.find(group => group.id === id);
+  const groupForLayer = (layer) => layer?.groupId ? findGroup(layer.groupId) : null;
+  const isLayerVisible = (layer) => layer.visible && (!layer.groupId || !findGroup(layer.groupId) || findGroup(layer.groupId).visible);
+  function layerUnits() {
+    const units = [], seen = new Set();
+    for (const layer of state.layers) {
+      const group = groupForLayer(layer);
+      if (!group) { units.push({ type: 'layer', layer }); continue; }
+      if (seen.has(group.id)) continue;
+      seen.add(group.id); units.push({ type: 'group', group, layers: state.layers.filter(item => item.groupId === group.id) });
+    }
+    state.groups.forEach(group => { if (!seen.has(group.id)) units.push({ type: 'group', group, layers: [] }); });
+    return units;
+  }
   function renderLayers() {
     state.layers.forEach((layer, index) => {
       layer.canvas.style.zIndex = String(index + 1);
       layer.canvas.style.opacity = String(layer.opacity);
-      layer.canvas.style.display = layer.visible ? 'block' : 'none';
+      layer.canvas.style.display = isLayerVisible(layer) ? 'block' : 'none';
       layer.canvas.style.mixBlendMode = layer.blendMode === 'source-over' ? 'normal' : layer.blendMode;
       layer.canvas.style.filter = layerFilter(layer.adjustments, state.baseW / W);
       $('layerStack').append(layer.canvas);
@@ -76,9 +91,9 @@
   }
   function renderLayerList() {
     els.layerList.replaceChildren();
-    [...state.layers].reverse().forEach((layer) => {
+    const makeLayerRow = (layer, grouped = false) => {
       const row = document.createElement('div');
-      row.className = `layer-row${layer.id === state.activeId ? ' active' : ''}${layer.visible ? '' : ' hidden-layer'}`;
+      row.className = `layer-row${layer.id === state.activeId ? ' active' : ''}${isLayerVisible(layer) ? '' : ' hidden-layer'}${grouped ? ' group-child' : ''}`;
       row.addEventListener('click', () => setActive(layer.id));
       const eye = document.createElement('button'); eye.className = 'layer-eye'; eye.type = 'button'; eye.textContent = layer.visible ? '◉' : '○'; eye.title = layer.visible ? '隐藏图层' : '显示图层';
       eye.addEventListener('click', event => { event.stopPropagation(); layer.visible = !layer.visible; renderLayers(); renderLayerList(); scheduleSave(); });
@@ -90,13 +105,61 @@
       const down = document.createElement('button'); down.type = 'button'; down.textContent = '⌄'; down.title = '下移图层';
       up.addEventListener('click', event => { event.stopPropagation(); moveLayer(layer.id, 1); });
       down.addEventListener('click', event => { event.stopPropagation(); moveLayer(layer.id, -1); });
-      order.append(up, down); row.append(eye, name, order); els.layerList.append(row);
+      order.append(up, down); row.append(eye, name, order); return row;
+    };
+    [...layerUnits()].reverse().forEach(unit => {
+      if (unit.type === 'layer') { els.layerList.append(makeLayerRow(unit.layer)); return; }
+      const group = unit.group, row = document.createElement('div'); row.className = `layer-group-row${group.collapsed ? ' collapsed' : ''}`;
+      const collapse = document.createElement('button'); collapse.type = 'button'; collapse.className = 'group-collapse'; collapse.textContent = group.collapsed ? '▸' : '▾'; collapse.title = group.collapsed ? '展开图层组' : '折叠图层组';
+      collapse.addEventListener('click', () => { group.collapsed = !group.collapsed; renderLayerList(); scheduleSave(); });
+      const eye = document.createElement('button'); eye.type = 'button'; eye.className = 'group-eye'; eye.textContent = group.visible ? '◉' : '○'; eye.title = group.visible ? '隐藏图层组' : '显示图层组';
+      eye.addEventListener('click', () => { group.visible = !group.visible; renderLayers(); renderLayerList(); scheduleSave(); });
+      const name = document.createElement('input'); name.className = 'group-name'; name.value = group.name; name.maxLength = 24; name.setAttribute('aria-label', '图层组名称');
+      name.addEventListener('click', event => event.stopPropagation()); name.addEventListener('input', () => { group.name = name.value; updateGroupTarget(); scheduleSave(); });
+      const order = document.createElement('span'); order.className = 'layer-order';
+      const up = document.createElement('button'); up.type = 'button'; up.textContent = '⌃'; up.title = '上移图层组'; up.addEventListener('click', () => moveGroup(group.id, 1));
+      const down = document.createElement('button'); down.type = 'button'; down.textContent = '⌄'; down.title = '下移图层组'; down.addEventListener('click', () => moveGroup(group.id, -1)); order.append(up, down);
+      const ungroupButton = document.createElement('button'); ungroupButton.type = 'button'; ungroupButton.className = 'group-ungroup'; ungroupButton.textContent = '↗'; ungroupButton.title = '解散图层组（保留图层）'; ungroupButton.addEventListener('click', () => ungroup(group.id));
+      row.append(collapse, eye, name, order, ungroupButton); els.layerList.append(row);
+      if (!group.collapsed) [...unit.layers].reverse().forEach(layer => els.layerList.append(makeLayerRow(layer, true)));
     });
+    updateGroupTarget();
   }
   function moveLayer(id, delta) {
     const index = state.layers.findIndex(item => item.id === id), target = index + delta;
-    if (index < 0 || target < 0 || target >= state.layers.length) return;
+    if (index < 0 || target < 0 || target >= state.layers.length || state.layers[target].groupId !== state.layers[index].groupId) return;
     const [layer] = state.layers.splice(index, 1); state.layers.splice(target, 0, layer);
+    renderLayers(); renderLayerList(); scheduleSave();
+  }
+  function updateGroupTarget() {
+    const select = $('layerGroupTarget'); if (!select) return;
+    const current = select.value; select.replaceChildren(new Option('未分组', ''));
+    state.groups.forEach(group => select.add(new Option(group.name, group.id)));
+    const active = activeLayer(); select.value = state.groups.some(group => group.id === active?.groupId) ? active.groupId : (state.groups.some(group => group.id === current) ? current : '');
+  }
+  function moveLayerToGroup(layer, groupId) {
+    if (!layer) return;
+    if (groupId && !findGroup(groupId)) return;
+    state.layers.splice(state.layers.indexOf(layer), 1); layer.groupId = groupId || null;
+    if (groupId) {
+      const indices = state.layers.map((item, index) => item.groupId === groupId ? index : -1).filter(index => index >= 0);
+      state.layers.splice(indices.length ? indices[indices.length - 1] + 1 : state.layers.length, 0, layer);
+    } else state.layers.push(layer);
+    renderLayers(); renderLayerList(); scheduleSave();
+  }
+  function createGroup() {
+    const group = { id: `group-${Date.now()}-${nextGroupId++}`, name: `图层组 ${state.groups.length + 1}`, visible: true, collapsed: false };
+    state.groups.push(group); const layer = activeLayer(); if (layer) moveLayerToGroup(layer, group.id); else { renderLayerList(); scheduleSave(); }
+  }
+  function ungroup(groupId) {
+    state.layers.forEach(layer => { if (layer.groupId === groupId) layer.groupId = null; });
+    state.groups = state.groups.filter(group => group.id !== groupId); renderLayers(); renderLayerList(); scheduleSave();
+  }
+  function moveGroup(groupId, delta) {
+    const units = layerUnits(), index = units.findIndex(unit => unit.type === 'group' && unit.group.id === groupId), target = index + delta;
+    if (index < 0 || target < 0 || target >= units.length) return;
+    const [unit] = units.splice(index, 1); units.splice(target, 0, unit);
+    state.layers = units.flatMap(item => item.type === 'layer' ? [item.layer] : item.layers);
     renderLayers(); renderLayerList(); scheduleSave();
   }
   function updateLayerOpacityControl() {
@@ -136,60 +199,116 @@
     $('brushPresetBtn').textContent = `${label} ▾`;
   }
   function updateToolStatus() {
-    const toolNames = {brush:'画笔',eraser:'橡皮擦',line:'直线',rect:'矩形',ellipse:'椭圆',fill:'油漆桶',select:'矩形选区',eyedrop:'吸管',pan:'移动画布'};
+    const toolNames = {brush:'画笔',eraser:'橡皮擦',line:'直线',rect:'矩形',ellipse:'椭圆',fill:'油漆桶',select:'矩形选区',lasso:'自由套索',polygon:'多边形套索',eyedrop:'吸管',pan:'移动画布'};
     const presetNames = {soft:'柔边',pencil:'铅笔',marker:'马克笔',pixel:'像素笔'};
     els.toolStatus.textContent = `${state.tool === 'brush' ? (presetNames[state.brushPreset] || '画笔') : (toolNames[state.tool] || '画笔')} · ${state.size} px`;
     updateBrushPreview();
   }
   function setTool(tool) {
-    if (tool !== state.tool && state.selectedRect) cancelSelection();
+    const keepPathSelection = state.selectedRect && tool === 'select' && ['lasso', 'polygon'].includes(state.tool);
+    if (tool !== state.tool && (state.polygonPoints || (state.selectedRect && !keepPathSelection))) cancelSelection();
     state.tool = tool;
     document.querySelectorAll('[data-tool]').forEach(button => button.classList.toggle('active', button.dataset.tool === tool));
     els.viewport.style.cursor = tool === 'pan' ? 'grab' : tool === 'eyedrop' ? 'crosshair' : 'crosshair';
     updateToolStatus();
   }
   function updateHistoryButtons() {
-    const layer = activeLayer();
-    els.undo.disabled = !layer || layer.undo.length === 0;
-    els.redo.disabled = !layer || layer.redo.length === 0;
+    els.undo.disabled = !state.undoActions.length;
+    els.redo.disabled = !state.redoActions.length;
+  }
+  function clearHistory() {
+    state.undoActions.length = 0; state.redoActions.length = 0;
+    state.layers.forEach(layer => { layer.undo.length = 0; layer.redo.length = 0; }); updateHistoryButtons();
   }
   function pushUndo(layer = activeLayer()) {
     if (!layer) return;
     try {
-      layer.undo.push(layer.ctx.getImageData(0, 0, W, H));
+      const before = layer.ctx.getImageData(0, 0, W, H);
+      layer.undo.push(before);
       if (layer.undo.length > HISTORY_LIMIT) layer.undo.shift();
       layer.redo.length = 0;
+      state.undoActions.push({ type: 'pixels', layerId: layer.id, before });
+      if (state.undoActions.length > HISTORY_LIMIT) state.undoActions.shift();
+      state.redoActions.length = 0; state.layers.forEach(item => { if (item !== layer) item.redo.length = 0; });
       updateHistoryButtons();
     } catch (err) { console.warn('无法创建撤销快照', err); }
   }
   function undo() {
-    const layer = activeLayer(); if (!layer || !layer.undo.length) return;
-    layer.redo.push(layer.ctx.getImageData(0, 0, W, H));
-    layer.ctx.putImageData(layer.undo.pop(), 0, 0); onContentChanged(layer);
-    updateHistoryButtons();
+    const action = state.undoActions.pop(); if (!action) return;
+    if (action.type === 'pixels') {
+      const layer = findLayer(action.layerId); if (!layer) { updateHistoryButtons(); return; }
+      action.after = layer.ctx.getImageData(0, 0, W, H); layer.ctx.putImageData(action.before, 0, 0);
+      if (layer.undo.length) layer.undo.pop(); layer.redo.push(action.after); onContentChanged(layer);
+    } else if (action.type === 'merge') {
+      const lower = findLayer(action.lowerId); if (!lower) { updateHistoryButtons(); return; }
+      lower.ctx.putImageData(action.lowerBefore, 0, 0); Object.assign(lower, action.lowerMetaBefore);
+      state.layers.splice(Math.min(action.upperIndex, state.layers.length), 0, action.upperLayer);
+      state.activeId = action.activeBefore; renderLayers(); renderLayerList(); onContentChanged(lower);
+    }
+    state.redoActions.push(action); updateHistoryButtons();
   }
   function redo() {
-    const layer = activeLayer(); if (!layer || !layer.redo.length) return;
-    layer.undo.push(layer.ctx.getImageData(0, 0, W, H));
-    layer.ctx.putImageData(layer.redo.pop(), 0, 0); onContentChanged(layer);
-    updateHistoryButtons();
+    const action = state.redoActions.pop(); if (!action) return;
+    if (action.type === 'pixels') {
+      const layer = findLayer(action.layerId); if (!layer) { updateHistoryButtons(); return; }
+      layer.ctx.putImageData(action.after, 0, 0); layer.undo.push(action.before); if (layer.redo.length) layer.redo.pop(); onContentChanged(layer);
+    } else if (action.type === 'merge') {
+      const lower = findLayer(action.lowerId); if (!lower) { updateHistoryButtons(); return; }
+      lower.ctx.putImageData(action.lowerAfter, 0, 0); Object.assign(lower, action.lowerMetaAfter);
+      state.layers = state.layers.filter(layer => layer !== action.upperLayer);
+      action.upperLayer.canvas.remove();
+      state.activeId = action.lowerId; renderLayers(); renderLayerList(); onContentChanged(lower);
+    }
+    state.undoActions.push(action); updateHistoryButtons();
   }
   function addLayer(name = `图层 ${state.layers.length + 1}`) {
-    const layer = makeLayer(name); state.layers.push(layer); state.activeId = layer.id;
+    const layer = makeLayer(name); layer.groupId = activeLayer()?.groupId || null;
+    if (layer.groupId) { const indices = state.layers.map((item, index) => item.groupId === layer.groupId ? index : -1).filter(index => index >= 0); state.layers.splice(indices.length ? indices[indices.length - 1] + 1 : state.layers.length, 0, layer); }
+    else state.layers.push(layer);
+    state.activeId = layer.id;
     renderLayers(); renderLayerList(); updateHistoryButtons(); scheduleSave(); return layer;
   }
   function deleteLayer() {
     if (state.layers.length <= 1) { toastStatus('至少保留一个图层'); return; }
     const layer = activeLayer(); if (!layer) return;
     if (layer.id === state.animLayerId && state.frames.length) { toastStatus('动画图层正在使用，不能删除'); return; }
+    const keepAction = action => action.layerId !== layer.id && action.lowerId !== layer.id && action.upperLayer !== layer;
+    state.undoActions = state.undoActions.filter(keepAction); state.redoActions = state.redoActions.filter(keepAction);
     state.layers = state.layers.filter(item => item !== layer); layer.canvas.remove();
     state.activeId = state.layers[state.layers.length - 1].id; renderLayers(); renderLayerList(); updateHistoryButtons(); onContentChanged(activeLayer());
   }
   function duplicateLayer() {
     const source = activeLayer(); if (!source) return;
     const copy = makeLayer(`${source.name} 副本`); copy.ctx.drawImage(source.canvas, 0, 0); copy.opacity = source.opacity; copy.visible = source.visible; copy.blendMode = source.blendMode; copy.adjustments = { ...source.adjustments };
+    copy.groupId = source.groupId || null;
     state.layers.splice(state.layers.indexOf(source) + 1, 0, copy); state.activeId = copy.id;
     renderLayers(); renderLayerList(); updateHistoryButtons(); scheduleSave();
+  }
+  function mergeDownLayer() {
+    const source = activeLayer(), sourceIndex = state.layers.indexOf(source), lower = state.layers[sourceIndex - 1];
+    if (!source || !lower) { toastStatus('当前图层下方没有可合并图层'); return; }
+    if (source.groupId !== lower.groupId) { toastStatus('只能向同一图层组内的相邻图层合并'); return; }
+    if (!source.visible || !lower.visible || (source.groupId && !findGroup(source.groupId)?.visible)) { toastStatus('请先显示这两个图层及其图层组，再合并'); return; }
+    if (source.blendMode !== 'source-over' || lower.blendMode !== 'source-over') { toastStatus('向下合并目前要求两个图层都使用“正常”混合模式'); return; }
+    if (source.id === state.animLayerId || lower.id === state.animLayerId) { toastStatus('请先结束此动画图层的帧编辑，再合并'); return; }
+    try {
+      const action = { type: 'merge', lowerId: lower.id, upperLayer: source, upperIndex: sourceIndex, lowerBefore: lower.ctx.getImageData(0, 0, W, H), lowerMetaBefore: { opacity: lower.opacity, visible: lower.visible, blendMode: lower.blendMode, adjustments: { ...lower.adjustments }, groupId: lower.groupId || null }, activeBefore: state.activeId };
+      const merged = document.createElement('canvas'); merged.width = W; merged.height = H;
+      const ctx = merged.getContext('2d');
+      const drawLayer = layer => {
+        ctx.save(); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = layer.opacity;
+        if (canvasFilterSupported) { ctx.filter = layerFilter(layer.adjustments); ctx.drawImage(layer.canvas, 0, 0); }
+        else ctx.drawImage(softwareFilter(layer.canvas, layer.adjustments), 0, 0);
+        ctx.restore();
+      };
+      drawLayer(lower); drawLayer(source);
+      lower.ctx.clearRect(0, 0, W, H); lower.ctx.drawImage(merged, 0, 0);
+      lower.opacity = 1; lower.adjustments = defaultAdjustments();
+      state.layers.splice(sourceIndex, 1); source.canvas.remove(); state.activeId = lower.id;
+      action.lowerAfter = lower.ctx.getImageData(0, 0, W, H); action.lowerMetaAfter = { opacity: lower.opacity, visible: lower.visible, blendMode: lower.blendMode, adjustments: { ...lower.adjustments }, groupId: lower.groupId || null }; state.undoActions.push(action);
+      if (state.undoActions.length > HISTORY_LIMIT) state.undoActions.shift(); state.redoActions.length = 0;
+      renderLayers(); renderLayerList(); updateHistoryButtons(); onContentChanged(lower); toastStatus('已向下合并，可撤销恢复图层');
+    } catch (err) { console.warn('向下合并失败', err); toastStatus('合并失败，请先减小画布或关闭部分图层'); }
   }
   function markDirty() {
     state.dirty = true; els.saveState.textContent = '有未保存更改'; els.hint.classList.add('hidden');
@@ -240,8 +359,8 @@
         do {
           state.saveRequested = false;
           const revision = state.revision, layers = [];
-          for (const layer of state.layers) layers.push({ id: layer.id, name: layer.name, opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode, adjustments: normalizeAdjustments(layer.adjustments), image: layer.canvas.toDataURL('image/png') });
-          const record = { id: 'active-work', title: els.project.value || '未命名作品', width: W, height: H, layers, activeId: state.activeId, frames: state.frames, frameIndex: state.frameIndex, animLayerId: state.animLayerId, fps: Number($('fpsSelect').value), color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode, symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers, updated: Date.now() };
+          for (const layer of state.layers) layers.push({ id: layer.id, name: layer.name, groupId: layer.groupId || null, opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode, adjustments: normalizeAdjustments(layer.adjustments), image: layer.canvas.toDataURL('image/png') });
+          const record = { id: 'active-work', title: els.project.value || '未命名作品', width: W, height: H, layers, groups: state.groups.map(group => ({ ...group })), activeId: state.activeId, frames: state.frames, frameIndex: state.frameIndex, animLayerId: state.animLayerId, fps: Number($('fpsSelect').value), color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode, symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers, updated: Date.now() };
           await new Promise((resolve, reject) => { const tx = state.db.transaction('works', 'readwrite'); tx.objectStore('works').put(record); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
           if (state.revision !== revision) state.saveRequested = true;
           if (!state.saveRequested) { state.dirty = false; setStatus('已保存在本机', true); }
@@ -295,7 +414,7 @@
       const animationLayer = findLayer(state.animLayerId);
       if (animationLayer && state.frames[state.frameIndex]) await loadDataUrlToCanvas(state.frames[state.frameIndex].src, animationLayer.canvas);
     } catch (err) { console.warn('调整动画帧尺寸失败', err); toastStatus('部分动画帧未能调整'); }
-    cancelSelection(); renderLayers(); renderLayerList(); renderFrames(); renderOnion(); updateHistoryButtons();
+    clearHistory(); cancelSelection(); renderLayers(); renderLayerList(); renderFrames(); renderOnion(); updateHistoryButtons();
     fitToScreen.resetView = true; fitToScreen(); markDirty();
     $('canvasSizeDialog').close(); toastStatus(`画布已调整为 ${width} × ${height}`); return true;
   }
@@ -311,10 +430,10 @@
       if (!record || !record.layers?.length) return;
       const savedWidth = Number(record.width) || 1200, savedHeight = Number(record.height) || 900;
       if (savedWidth >= 64 && savedHeight >= 64 && savedWidth <= 4096 && savedHeight <= 4096) setBackingDimensions(savedWidth, savedHeight);
-      state.layers.forEach(layer => layer.canvas.remove()); state.layers = [];
+      state.layers.forEach(layer => layer.canvas.remove()); state.layers = []; state.groups = Array.isArray(record.groups) ? record.groups.filter(group => group && typeof group.id === 'string').slice(0, 40).map(group => ({ id: group.id, name: String(group.name || '图层组').slice(0, 24), visible: group.visible !== false, collapsed: Boolean(group.collapsed) })) : [];
       for (const meta of record.layers) {
         const layer = makeLayer(meta.name || '图层'); layer.id = meta.id; layer.opacity = meta.opacity ?? 1; layer.visible = meta.visible !== false;
-        layer.blendMode = BLEND_MODES.includes(meta.blendMode) ? meta.blendMode : 'source-over'; layer.adjustments = normalizeAdjustments(meta.adjustments);
+        layer.groupId = state.groups.some(group => group.id === meta.groupId) ? meta.groupId : null; layer.blendMode = BLEND_MODES.includes(meta.blendMode) ? meta.blendMode : 'source-over'; layer.adjustments = normalizeAdjustments(meta.adjustments);
         if (typeof meta.image === 'string') await loadDataUrlToCanvas(meta.image, layer.canvas);
         else await loadBlobToCanvas(meta.blob, layer.canvas);
         state.layers.push(layer);
@@ -351,15 +470,20 @@
     return { x: Math.max(0, Math.min(W, (event.clientX - rect.left) * W / rect.width)), y: Math.max(0, Math.min(H, (event.clientY - rect.top) * H / rect.height)) };
   }
   function cssPoint(event) { return { x: event.clientX, y: event.clientY }; }
-  function drawSegment(ctx, a, b, tool) {
+  function pointerPressure(event) {
+    return event?.pointerType === 'pen' && Number.isFinite(event.pressure) && event.pressure > 0 ? Math.max(.05, Math.min(1, event.pressure)) : null;
+  }
+  function pressureBetween(a, b) { return a === null && b === null ? null : ((a ?? 1) + (b ?? 1)) / 2; }
+  function drawSegment(ctx, a, b, tool, pressure = null) {
     const pixel = state.pixelMode || state.brushPreset === 'pixel';
     let width = state.size;
     if (state.brushPreset === 'pencil') width *= .72;
     if (state.brushPreset === 'marker') width *= 1.25;
+    if (pressure !== null) width *= .15 + pressure * .85;
     if (pixel) width = Math.max(GRID, Math.round(width / GRID) * GRID);
     const snap = point => pixel ? { x: Math.floor(point.x / GRID) * GRID + GRID / 2, y: Math.floor(point.y / GRID) * GRID + GRID / 2 } : point;
     a = snap(a); b = snap(b);
-    ctx.save(); ctx.globalAlpha = tool === 'eraser' ? state.opacity : state.opacity * (state.brushPreset === 'pencil' ? .62 : state.brushPreset === 'marker' ? .72 : 1);
+    ctx.save(); ctx.globalAlpha = (tool === 'eraser' ? state.opacity : state.opacity * (state.brushPreset === 'pencil' ? .62 : state.brushPreset === 'marker' ? .72 : 1)) * (pressure === null ? 1 : .55 + pressure * .45);
     ctx.globalCompositeOperation = tool === 'eraser' ? 'destination-out' : 'source-over';
     ctx.strokeStyle = state.color; ctx.fillStyle = state.color; ctx.lineWidth = width; ctx.lineCap = pixel ? 'square' : 'round'; ctx.lineJoin = pixel ? 'bevel' : 'round';
     if (state.brushPreset === 'soft' && !pixel && tool !== 'eraser') { ctx.shadowColor = state.color; ctx.shadowBlur = Math.min(width * .14, 14); }
@@ -397,6 +521,28 @@
     return { x: start.x + Math.sign(dx || 1) * side, y: start.y + Math.sign(dy || 1) * side };
   }
   function clearOverlay() { els.overlay.getContext('2d').clearRect(0, 0, W, H); }
+  function selectionPath(ctx, points, offsetX = 0, offsetY = 0) {
+    if (!points?.length) return;
+    ctx.beginPath(); ctx.moveTo(points[0].x - offsetX, points[0].y - offsetY);
+    points.slice(1).forEach(point => ctx.lineTo(point.x - offsetX, point.y - offsetY)); ctx.closePath();
+  }
+  function boundsForPoints(points) {
+    const xs = points.map(point => point.x), ys = points.map(point => point.y), x = Math.max(0, Math.floor(Math.min(...xs))), y = Math.max(0, Math.floor(Math.min(...ys)));
+    return { x, y, w: Math.max(1, Math.min(W - x, Math.ceil(Math.max(...xs)) - x)), h: Math.max(1, Math.min(H - y, Math.ceil(Math.max(...ys)) - y)) };
+  }
+  function pointInPolygon(point, points) {
+    if (!points || points.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+      const a = points[i], b = points[j];
+      if ((a.y > point.y) !== (b.y > point.y) && point.x < (b.x - a.x) * (point.y - a.y) / ((b.y - a.y) || 1e-9) + a.x) inside = !inside;
+    }
+    return inside;
+  }
+  function clearSelectedPixelsFromLayer(layer, rect = state.selectedRect, points = state.selectionPoints) {
+    if (points?.length >= 3) { layer.ctx.save(); layer.ctx.globalCompositeOperation = 'destination-out'; selectionPath(layer.ctx, points); layer.ctx.fill(); layer.ctx.restore(); }
+    else if (rect) layer.ctx.clearRect(rect.x, rect.y, rect.w, rect.h);
+  }
   function selectionCorners(rect) {
     return [
       { key: 'nw', x: rect.x, y: rect.y }, { key: 'ne', x: rect.x + rect.w, y: rect.y },
@@ -407,8 +553,10 @@
     clearOverlay(); const rect = state.selectedRect; if (!rect) return;
     const ctx = els.overlay.getContext('2d'), transform = state.selectionTransform;
     if (transform) ctx.drawImage(transform.image, transform.destination.x, transform.destination.y, transform.destination.w, transform.destination.h);
-    ctx.save(); ctx.fillStyle = 'rgba(62,125,103,.06)'; ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-    ctx.strokeStyle = '#478d72'; ctx.lineWidth = 2; ctx.setLineDash([8, 5]); ctx.strokeRect(rect.x, rect.y, rect.w, rect.h); ctx.setLineDash([]);
+    ctx.save(); ctx.fillStyle = 'rgba(62,125,103,.06)';
+    if (state.selectionPoints?.length >= 3) { selectionPath(ctx, state.selectionPoints); ctx.fill(); ctx.strokeStyle = '#478d72'; ctx.lineWidth = 2; ctx.setLineDash([8, 5]); ctx.stroke(); }
+    else { ctx.fillRect(rect.x, rect.y, rect.w, rect.h); ctx.strokeStyle = '#478d72'; ctx.lineWidth = 2; ctx.setLineDash([8, 5]); ctx.strokeRect(rect.x, rect.y, rect.w, rect.h); }
+    ctx.setLineDash([]);
     const handle = 12 / Math.max(.05, els.artboard.getBoundingClientRect().width / W);
     selectionCorners(rect).forEach(point => { ctx.fillStyle = '#fff'; ctx.strokeStyle = '#236d60'; ctx.lineWidth = Math.max(1, handle / 7); ctx.fillRect(point.x - handle / 2, point.y - handle / 2, handle, handle); ctx.strokeRect(point.x - handle / 2, point.y - handle / 2, handle, handle); });
     ctx.restore(); $('rotateSelectionBtn').hidden = false;
@@ -416,24 +564,31 @@
   }
   function paintSelection(start, end) {
     const x = Math.min(start.x, end.x), y = Math.min(start.y, end.y), w = Math.abs(end.x - start.x), h = Math.abs(end.y - start.y);
-    state.selectedRect = { x, y, w, h }; drawSelectionOverlay();
+    state.selectedRect = { x, y, w, h }; state.selectionPoints = null; drawSelectionOverlay();
   }
   function selectionHandleAt(point) {
     const rect = state.selectedRect; if (!rect) return null;
     const tolerance = 18 / Math.max(.05, els.artboard.getBoundingClientRect().width / W);
     return selectionCorners(rect).find(handle => Math.hypot(point.x - handle.x, point.y - handle.y) <= tolerance)?.key || null;
   }
-  function pointInsideSelection(point, rect = state.selectedRect) { return Boolean(rect && point.x >= rect.x && point.x <= rect.x + rect.w && point.y >= rect.y && point.y <= rect.y + rect.h); }
+  function pointInsideSelection(point, rect = state.selectedRect) {
+    if (!rect || point.x < rect.x || point.x > rect.x + rect.w || point.y < rect.y || point.y > rect.y + rect.h) return false;
+    return state.selectionPoints?.length >= 3 ? pointInPolygon(point, state.selectionPoints) : true;
+  }
   function beginSelectionTransform(event, point, mode) {
     const layer = activeLayer(), rect = state.selectedRect; if (!layer || !rect) return;
     const x = Math.max(0, Math.floor(rect.x)), y = Math.max(0, Math.floor(rect.y));
     const right = Math.min(W, Math.ceil(rect.x + rect.w)), bottom = Math.min(H, Math.ceil(rect.y + rect.h));
     const source = { x, y, w: Math.max(1, right - x), h: Math.max(1, bottom - y) };
     const image = document.createElement('canvas'); image.width = source.w; image.height = source.h;
-    image.getContext('2d').drawImage(layer.canvas, source.x, source.y, source.w, source.h, 0, 0, source.w, source.h);
-    pushUndo(layer); layer.ctx.clearRect(source.x, source.y, source.w, source.h);
+    const imageCtx = image.getContext('2d');
+    if (state.selectionPoints?.length >= 3) { imageCtx.save(); selectionPath(imageCtx, state.selectionPoints, source.x, source.y); imageCtx.clip(); }
+    imageCtx.drawImage(layer.canvas, source.x, source.y, source.w, source.h, 0, 0, source.w, source.h);
+    if (state.selectionPoints?.length >= 3) imageCtx.restore();
+    const points = state.selectionPoints?.map(item => ({ ...item })) || null;
+    pushUndo(layer); clearSelectedPixelsFromLayer(layer, source, points);
     state.selectedRect = { ...source };
-    state.selectionTransform = { image, source, mode, start: point, destination: { ...source } };
+    state.selectionTransform = { image, source, points, mode, start: point, destination: { ...source } };
     state.drawing = { id: event.pointerId, tool: 'transform' }; drawSelectionOverlay();
   }
   function updateSelectionTransform(point) {
@@ -451,7 +606,9 @@
       const y1 = top ? Math.min(py, anchorY - 2) : anchorY, y2 = top ? anchorY : Math.max(py, anchorY + 2);
       transform.destination = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
     }
-    state.selectedRect = { ...transform.destination }; drawSelectionOverlay();
+    state.selectedRect = { ...transform.destination };
+    state.selectionPoints = transform.points?.map(item => ({ x: transform.destination.x + (item.x - source.x) * transform.destination.w / source.w, y: transform.destination.y + (item.y - source.y) * transform.destination.h / source.h })) || null;
+    drawSelectionOverlay();
   }
   function commitSelectionTransform() {
     const transform = state.selectionTransform, layer = activeLayer(); if (!transform || !layer) return;
@@ -463,16 +620,24 @@
     const layer = activeLayer(), rect = state.selectedRect; if (!layer || !rect || state.selectionTransform) return;
     if (rect.h > W || rect.w > H) { toastStatus('选区旋转后超出画布，请缩小选区'); return; }
     const source = document.createElement('canvas'); source.width = rect.w; source.height = rect.h;
-    source.getContext('2d').drawImage(layer.canvas, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+    const sourceCtx = source.getContext('2d');
+    if (state.selectionPoints?.length >= 3) { sourceCtx.save(); selectionPath(sourceCtx, state.selectionPoints, rect.x, rect.y); sourceCtx.clip(); }
+    sourceCtx.drawImage(layer.canvas, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+    if (state.selectionPoints?.length >= 3) sourceCtx.restore();
     const rotated = document.createElement('canvas'); rotated.width = rect.h; rotated.height = rect.w;
     const ctx = rotated.getContext('2d'); ctx.translate(rotated.width / 2, rotated.height / 2); ctx.rotate(Math.PI / 2); ctx.drawImage(source, -source.width / 2, -source.height / 2);
-    pushUndo(layer); layer.ctx.clearRect(rect.x, rect.y, rect.w, rect.h);
+    const oldPoints = state.selectionPoints?.map(item => ({ ...item })) || null;
+    pushUndo(layer); clearSelectedPixelsFromLayer(layer, rect, oldPoints);
     const x = Math.max(0, Math.min(W - rotated.width, Math.round(rect.x + rect.w / 2 - rotated.width / 2)));
     const y = Math.max(0, Math.min(H - rotated.height, Math.round(rect.y + rect.h / 2 - rotated.height / 2)));
     layer.ctx.drawImage(rotated, x, y); state.selectedRect = { x, y, w: rotated.width, h: rotated.height };
+    state.selectionPoints = oldPoints?.map(point => ({ x: x + rect.h - (point.y - rect.y), y: y + (point.x - rect.x) })) || null;
     drawSelectionOverlay(); onContentChanged(layer);
   }
-  function cancelSelection() { state.selectedRect = null; state.selectionTransform = null; clearOverlay(); $('rotateSelectionBtn').hidden = true; $('clearSelectionBtn').hidden = true; $('deleteSelectionBtn').hidden = true; }
+  function cancelSelection() {
+    state.selectedRect = null; state.selectionPoints = null; state.selectionTransform = null; state.polygonPoints = null;
+    clearOverlay(); $('finishPolygonBtn').hidden = true; $('rotateSelectionBtn').hidden = true; $('clearSelectionBtn').hidden = true; $('deleteSelectionBtn').hidden = true;
+  }
   function floodFill(x, y) {
     const layer = activeLayer(); if (!layer) return;
     if (W * H > 5_000_000) { toastStatus('当前画布较大，油漆桶暂限 500 万像素以内使用'); return; }
@@ -509,12 +674,44 @@
     const d = ctx.getImageData(Math.max(0, Math.min(W - 1, Math.floor(x))), Math.max(0, Math.min(H - 1, Math.floor(y))), 1, 1).data;
     if (d[3]) setColor(`#${[d[0], d[1], d[2]].map(v => v.toString(16).padStart(2, '0')).join('')}`);
   }
+  function commitPathSelection(points) {
+    if (!points || points.length < 3) { toastStatus('套索至少需要三个不同的点'); cancelSelection(); return; }
+    state.selectionPoints = points.map(point => ({ x: Math.max(0, Math.min(W, point.x)), y: Math.max(0, Math.min(H, point.y)) }));
+    state.selectedRect = boundsForPoints(state.selectionPoints); state.polygonPoints = null; $('finishPolygonBtn').hidden = true; drawSelectionOverlay();
+  }
+  function drawPolygonPreview(current = null) {
+    clearOverlay(); const points = state.polygonPoints || []; if (!points.length) return;
+    const ctx = els.overlay.getContext('2d'); ctx.save(); ctx.strokeStyle = '#478d72'; ctx.fillStyle = 'rgba(62,125,103,.08)'; ctx.lineWidth = 2; ctx.setLineDash([7, 5]);
+    ctx.beginPath(); ctx.moveTo(points[0].x, points[0].y); points.slice(1).forEach(point => ctx.lineTo(point.x, point.y));
+    if (current) ctx.lineTo(current.x, current.y); ctx.stroke(); ctx.setLineDash([]);
+    points.forEach(point => { ctx.beginPath(); ctx.arc(point.x, point.y, 3, 0, Math.PI * 2); ctx.fill(); }); ctx.restore();
+    $('finishPolygonBtn').hidden = points.length < 3;
+  }
+  function drawPolygonPreviewForLasso(drawing) {
+    clearOverlay(); const points = drawing?.points || []; if (!points.length) return;
+    const ctx = els.overlay.getContext('2d'); ctx.save(); ctx.strokeStyle = '#478d72'; ctx.lineWidth = 2; ctx.setLineDash([7, 5]);
+    ctx.beginPath(); ctx.moveTo(points[0].x, points[0].y); points.slice(1).forEach(point => ctx.lineTo(point.x, point.y));
+    const current = drawing.current || points[points.length - 1]; ctx.lineTo(current.x, current.y); ctx.stroke(); ctx.restore(); $('finishPolygonBtn').hidden = true;
+  }
+  function addPolygonPoint(event, point) {
+    if (!state.polygonPoints) state.polygonPoints = [];
+    const points = state.polygonPoints, tolerance = 18 / Math.max(.05, els.artboard.getBoundingClientRect().width / W);
+    if (points.length >= 3 && Math.hypot(points[0].x - point.x, points[0].y - point.y) <= tolerance) { finishPolygonSelection(); return; }
+    if (points.length < 2000) points.push(point);
+    state.drawing = { id: event.pointerId, tool: 'polygonPoint', current: point }; drawPolygonPreview(point);
+  }
+  function finishPolygonSelection() {
+    if (state.drawing?.tool === 'polygonPoint') state.drawing = null;
+    if (state.polygonPoints?.length >= 3) commitPathSelection(state.polygonPoints); else { toastStatus('多边形至少需要三个顶点'); drawPolygonPreview(); }
+  }
   function beginOperation(event) {
     const point = pointFromEvent(event), layer = activeLayer();
     els.cursor.textContent = `${Math.round(point.x)} × ${Math.round(point.y)} px`;
     if (state.tool === 'pan' || state.spaceDown || event.button === 1) { state.panDrag = { id: event.pointerId, start: cssPoint(event), panX: state.panX, panY: state.panY }; els.viewport.style.cursor = 'grabbing'; return; }
     if (state.tool === 'eyedrop') { sampleColor(point.x, point.y); return; }
     if (state.tool === 'fill') { pushUndo(layer); floodFill(point.x, point.y); return; }
+    if (state.tool === 'lasso') { cancelSelection(); state.drawing = { id: event.pointerId, tool: 'lasso', points: [point] }; drawPolygonPreviewForLasso(state.drawing); return; }
+    if (state.tool === 'polygon') { addPolygonPoint(event, point); return; }
     if (state.tool === 'select') {
       if (state.selectedRect) {
         const handle = selectionHandleAt(point);
@@ -524,8 +721,8 @@
       state.drawing = { id: event.pointerId, start: point, tool: 'select' }; paintSelection(point, point); return;
     }
     if (['line', 'rect', 'ellipse'].includes(state.tool)) { pushUndo(layer); state.drawing = { id: event.pointerId, start: point, current: point, tool: state.tool }; drawShape(els.overlay.getContext('2d'), state.tool, point, point, true); return; }
-    pushUndo(layer); state.drawing = { id: event.pointerId, current: point, tool: state.tool };
-    withSymmetry(layer.ctx, () => drawSegment(layer.ctx, point, point, state.tool));
+    pushUndo(layer); const pressure = pointerPressure(event); state.drawing = { id: event.pointerId, current: point, currentPressure: pressure, tool: state.tool };
+    withSymmetry(layer.ctx, () => drawSegment(layer.ctx, point, point, state.tool, pressure));
   }
   function moveOperation(event) {
     const point = pointFromEvent(event);
@@ -538,10 +735,17 @@
     if (state.panDrag?.id === event.pointerId) { const p = cssPoint(event); state.panX = state.panDrag.panX + p.x - state.panDrag.start.x; state.panY = state.panDrag.panY + p.y - state.panDrag.start.y; applyView(); return; }
     const drawing = state.drawing; if (!drawing || drawing.id !== event.pointerId) return;
     if (drawing.tool === 'select') { paintSelection(drawing.start, point); return; }
+    if (drawing.tool === 'lasso') {
+      const last = drawing.points[drawing.points.length - 1];
+      if (drawing.points.length < 2000 && Math.hypot(last.x - point.x, last.y - point.y) >= 1.2) drawing.points.push(point);
+      drawing.current = point; drawPolygonPreviewForLasso(drawing); return;
+    }
+    if (drawing.tool === 'polygonPoint') { drawing.current = point; drawPolygonPreview(point); return; }
     if (drawing.tool === 'transform') { updateSelectionTransform(point); return; }
     if (['line', 'rect', 'ellipse'].includes(drawing.tool)) { drawing.current = constrainedShapeEnd(drawing.start, point, drawing.tool, event.shiftKey); clearOverlay(); drawShape(els.overlay.getContext('2d'), drawing.tool, drawing.start, drawing.current, true); return; }
     const layer = activeLayer(); if (!layer) return;
-    withSymmetry(layer.ctx, () => drawSegment(layer.ctx, drawing.current, point, drawing.tool)); drawing.current = point;
+    const pressure = pointerPressure(event), segmentPressure = pressureBetween(drawing.currentPressure ?? null, pressure);
+    withSymmetry(layer.ctx, () => drawSegment(layer.ctx, drawing.current, point, drawing.tool, segmentPressure)); drawing.current = point; drawing.currentPressure = pressure;
   }
   function finishOperation(event) {
     if (state.pointers.size >= 2) { state.gesture = null; state.pointers.delete(event.pointerId); return; }
@@ -549,13 +753,19 @@
     const drawing = state.drawing; if (!drawing || drawing.id !== event.pointerId) { state.pointers.delete(event.pointerId); return; }
     const point = pointFromEvent(event), layer = activeLayer();
     if (['line', 'rect', 'ellipse'].includes(drawing.tool)) { const end = constrainedShapeEnd(drawing.start, point, drawing.tool, event.shiftKey); clearOverlay(); drawShape(layer.ctx, drawing.tool, drawing.start, end, false); onContentChanged(layer); }
+    else if (drawing.tool === 'lasso') { if (drawing.points.length >= 3) commitPathSelection(drawing.points); else cancelSelection(); }
+    else if (drawing.tool === 'polygonPoint') { drawPolygonPreview(); }
     else if (drawing.tool === 'select') {
       paintSelection(drawing.start, point);
       if (!state.selectedRect || state.selectedRect.w < 2 || state.selectedRect.h < 2) cancelSelection();
       else { const r = state.selectedRect, x = Math.floor(r.x), y = Math.floor(r.y); state.selectedRect = { x, y, w: Math.ceil(r.x + r.w) - x, h: Math.ceil(r.y + r.h) - y }; drawSelectionOverlay(); }
     }
     else if (drawing.tool === 'transform') { updateSelectionTransform(point); commitSelectionTransform(); }
-    else onContentChanged(layer);
+    else if (['brush', 'eraser'].includes(drawing.tool)) {
+      const pressure = pointerPressure(event), segmentPressure = pressureBetween(drawing.currentPressure ?? null, pressure);
+      if (Math.hypot(point.x - drawing.current.x, point.y - drawing.current.y) > .1) withSymmetry(layer.ctx, () => drawSegment(layer.ctx, drawing.current, point, drawing.tool, segmentPressure));
+      onContentChanged(layer);
+    }
     state.drawing = null; state.pointers.delete(event.pointerId);
   }
   function finishDrawingForGesture() {
@@ -564,7 +774,9 @@
     if (['line', 'rect', 'ellipse'].includes(drawing.tool) && layer) {
       clearOverlay(); drawShape(layer.ctx, drawing.tool, drawing.start, drawing.current || drawing.start, false); onContentChanged(layer);
     } else if (drawing.tool === 'transform') commitSelectionTransform();
-    else if (drawing.tool !== 'select' && layer) onContentChanged(layer);
+    else if (drawing.tool === 'lasso') commitPathSelection(drawing.points);
+    else if (drawing.tool === 'polygonPoint') drawPolygonPreview();
+    else if (['brush', 'eraser'].includes(drawing.tool) && layer) onContentChanged(layer);
     state.drawing = null;
   }
   els.viewport.addEventListener('pointerdown', event => {
@@ -578,7 +790,11 @@
     }
     if (state.pointers.size === 1) beginOperation(event);
   });
-  els.viewport.addEventListener('pointermove', event => { if (state.pointers.has(event.pointerId)) state.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY }); moveOperation(event); });
+  els.viewport.addEventListener('pointermove', event => {
+    if (!state.pointers.has(event.pointerId)) return;
+    const samples = event.getCoalescedEvents?.();
+    for (const sample of samples?.length ? samples : [event]) { state.pointers.set(sample.pointerId, { x: sample.clientX, y: sample.clientY }); moveOperation(sample); }
+  });
   ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(type => els.viewport.addEventListener(type, finishOperation));
   els.viewport.addEventListener('contextmenu', event => event.preventDefault());
 
@@ -644,7 +860,7 @@
   function compositeCanvas(frameOverride = null, overrideLayerId = null) {
     const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; const ctx = canvas.getContext('2d');
     state.layers.forEach(layer => {
-      if (!layer.visible) return;
+      if (!isLayerVisible(layer)) return;
       ctx.globalAlpha = layer.opacity;
       ctx.globalCompositeOperation = BLEND_MODES.includes(layer.blendMode) ? layer.blendMode : 'source-over';
       const source = frameOverride && layer.id === overrideLayerId ? frameOverride : layer.canvas;
@@ -736,11 +952,12 @@
       if ((state.layers.length + state.frames.length) * W * H > 40_000_000) return toastStatus('工程像素总量超过导出上限，请减少图层或帧数');
       saveFrameCurrent();
       const project = {
-        format: 'moyu-artboard', version: 1, title: els.project.value || '未命名作品', width: W, height: H,
+        format: 'moyu-artboard', version: 2, title: els.project.value || '未命名作品', width: W, height: H,
         color: state.color, size: state.size, opacity: state.opacity, brushPreset: state.brushPreset, pixelMode: state.pixelMode,
         symmetry: state.symmetry, shapeStyle: state.shapeStyle, fillTolerance: state.fillTolerance, sampleAllLayers: state.sampleAllLayers,
         activeId: state.activeId, animLayerId: state.animLayerId, frameIndex: state.frameIndex, fps: Number($('fpsSelect').value),
-        layers: state.layers.map(layer => ({ id: layer.id, name: layer.name, opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode, adjustments: normalizeAdjustments(layer.adjustments), image: layer.canvas.toDataURL('image/png') })),
+        groups: state.groups.map(group => ({ ...group })),
+        layers: state.layers.map(layer => ({ id: layer.id, name: layer.name, groupId: layer.groupId || null, opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode, adjustments: normalizeAdjustments(layer.adjustments), image: layer.canvas.toDataURL('image/png') })),
         frames: state.frames.map(frame => ({ src: frame.src })), exportedAt: new Date().toISOString(),
       };
       const blob = new Blob([JSON.stringify(project)], { type: 'application/json' });
@@ -754,7 +971,7 @@
     if (file.size > 80 * 1024 * 1024) { toastStatus('工程文件超过 80 MB，无法在此浏览器打开'); return; }
     try {
       const project = JSON.parse(await file.text());
-      if (project.format !== 'moyu-artboard' || project.version !== 1) throw new Error('这不是受支持的墨屿工程文件');
+      if (project.format !== 'moyu-artboard' || ![1, 2].includes(project.version)) throw new Error('这不是受支持的墨屿工程文件');
       const width = Number(project.width), height = Number(project.height);
       if (!Number.isInteger(width) || !Number.isInteger(height) || width < 64 || height < 64 || width > 4096 || height > 4096) throw new Error('工程画布尺寸无效');
       if (!Array.isArray(project.layers) || !project.layers.length || project.layers.length > 40) throw new Error('工程图层数量无效（最多支持 40 层）');
@@ -765,16 +982,17 @@
       if (!window.confirm('打开工程会替换当前画布内容。建议先导出当前工程备份。继续打开吗？')) return;
       if (state.savePromise) await state.savePromise;
       if (state.saveTimer) { clearTimeout(state.saveTimer); state.saveTimer = null; }
+      const groups = Array.isArray(project.groups) ? project.groups.filter(group => group && typeof group.id === 'string').slice(0, 40).map(group => ({ id: group.id.slice(0, 80), name: String(group.name || '图层组').slice(0, 24), visible: group.visible !== false, collapsed: Boolean(group.collapsed) })) : [];
       const layers = [];
       for (const meta of project.layers) {
         const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
         canvas.className = 'layer-canvas'; canvas.setAttribute('aria-hidden', 'true');
         await loadDataUrlToCanvas(meta.image, canvas, width, height);
-        layers.push({ id: String(meta.id || `layer-import-${Date.now()}-${layers.length}`), name: String(meta.name || `图层 ${layers.length + 1}`).slice(0, 24), canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: meta.visible !== false, opacity: Math.max(0, Math.min(1, Number(meta.opacity ?? 1))), blendMode: BLEND_MODES.includes(meta.blendMode) ? meta.blendMode : 'source-over', adjustments: normalizeAdjustments(meta.adjustments), undo: [], redo: [] });
+        layers.push({ id: String(meta.id || `layer-import-${Date.now()}-${layers.length}`), name: String(meta.name || `图层 ${layers.length + 1}`).slice(0, 24), groupId: groups.some(group => group.id === meta.groupId) ? meta.groupId : null, canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }), visible: meta.visible !== false, opacity: Math.max(0, Math.min(1, Number(meta.opacity ?? 1))), blendMode: BLEND_MODES.includes(meta.blendMode) ? meta.blendMode : 'source-over', adjustments: normalizeAdjustments(meta.adjustments), undo: [], redo: [] });
       }
       const previousLayers = state.layers;
       setBackingDimensions(width, height);
-      previousLayers.forEach(layer => layer.canvas.remove()); state.layers = layers;
+      previousLayers.forEach(layer => layer.canvas.remove()); state.layers = layers; state.groups = groups; clearHistory();
       state.activeId = layers.some(layer => layer.id === project.activeId) ? project.activeId : layers[layers.length - 1].id;
       state.animLayerId = layers.some(layer => layer.id === project.animLayerId) ? project.animLayerId : null;
       state.frames = project.frames.map(frame => ({ src: frame.src }));
@@ -810,7 +1028,7 @@
   }
   function clearSelectedPixels() {
     const layer = activeLayer(); if (!layer || !state.selectedRect) return;
-    pushUndo(layer); const r = state.selectedRect; layer.ctx.clearRect(r.x, r.y, r.w, r.h); cancelSelection(); onContentChanged(layer);
+    pushUndo(layer); clearSelectedPixelsFromLayer(layer); cancelSelection(); onContentChanged(layer);
   }
   function setPixelMode(enabled) { state.pixelMode = enabled; $('pixelBtn').classList.toggle('active', enabled); updateToolStatus(); }
   function setSymmetry(enabled) { state.symmetry = enabled; $('symmetryBtn').classList.toggle('active', enabled); els.symmetryGuide.classList.toggle('visible', enabled); }
@@ -844,7 +1062,7 @@
     }
     const layer = findLayer(state.animLayerId); if (!layer) { toastStatus('帧动画图层已不存在'); return; }
     state.frameBusy = true; state.frameIndex = index;
-    try { await loadDataUrlToCanvas(state.frames[index].src, layer.canvas); layer.undo.length = 0; layer.redo.length = 0; setActive(layer.id); renderFrames(); renderOnion(); updateHistoryButtons(); }
+    try { await loadDataUrlToCanvas(state.frames[index].src, layer.canvas); clearHistory(); setActive(layer.id); renderFrames(); renderOnion(); updateHistoryButtons(); }
     catch (err) { console.warn('切换动画帧失败', err); }
     finally { state.frameBusy = false; }
   }
@@ -854,7 +1072,7 @@
     state.frames[state.frameIndex].src = layer.canvas.toDataURL('image/png');
     const src = duplicate ? state.frames[state.frameIndex].src : blankCanvasDataUrl();
     state.frames.splice(state.frameIndex + 1, 0, { src }); state.frameIndex++;
-    await loadDataUrlToCanvas(src, layer.canvas); setActive(layer.id); renderFrames(); renderOnion(); scheduleSave();
+    await loadDataUrlToCanvas(src, layer.canvas); clearHistory(); setActive(layer.id); renderFrames(); renderOnion(); scheduleSave();
   }
   function blankCanvasDataUrl() { const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; return canvas.toDataURL('image/png'); }
   async function removeFrame() {
@@ -862,7 +1080,7 @@
     if (state.frames.length === 1) { state.frames[0].src = blankCanvasDataUrl(); const layer = findLayer(state.animLayerId); if (layer) layer.ctx.clearRect(0, 0, W, H); }
     else { state.frames.splice(state.frameIndex, 1); state.frameIndex = Math.min(state.frameIndex, state.frames.length - 1); }
     const layer = findLayer(state.animLayerId); if (layer) await loadDataUrlToCanvas(state.frames[state.frameIndex].src, layer.canvas);
-    renderFrames(); renderOnion(); scheduleSave();
+    clearHistory(); renderFrames(); renderOnion(); scheduleSave();
   }
   function togglePlayback() {
     if (state.playing) { clearInterval(state.playTimer); state.playTimer = null; state.playing = false; els.play.textContent = '▶ 预览'; return; }
@@ -886,7 +1104,9 @@
   $('shapeStyle').addEventListener('change', event => { state.shapeStyle = event.target.value; scheduleSave(); });
   $('fillTolerance').addEventListener('input', event => { state.fillTolerance = Number(event.target.value); $('fillToleranceValue').textContent = String(state.fillTolerance); scheduleSave(); });
   $('sampleAllLayers').addEventListener('change', event => { state.sampleAllLayers = event.target.checked; scheduleSave(); });
-  $('addLayer').addEventListener('click', () => addLayer()); $('deleteLayer').addEventListener('click', deleteLayer); $('duplicateLayer').addEventListener('click', duplicateLayer);
+  $('addLayer').addEventListener('click', () => addLayer()); $('addGroup').addEventListener('click', createGroup); $('deleteLayer').addEventListener('click', deleteLayer); $('duplicateLayer').addEventListener('click', duplicateLayer); $('mergeDownLayer').addEventListener('click', mergeDownLayer);
+  $('applyLayerGroup').addEventListener('click', () => moveLayerToGroup(activeLayer(), $('layerGroupTarget').value));
+  $('ungroupLayer').addEventListener('click', () => moveLayerToGroup(activeLayer(), null));
   els.layerOpacity.addEventListener('input', () => { const layer = activeLayer(); if (!layer) return; layer.opacity = Number(els.layerOpacity.value) / 100; els.layerOpacityValue.textContent = `${els.layerOpacity.value}%`; renderLayers(); scheduleSave(); });
   $('layerBlendMode').addEventListener('change', event => { const layer = activeLayer(); if (!layer) return; layer.blendMode = BLEND_MODES.includes(event.target.value) ? event.target.value : 'source-over'; renderLayers(); scheduleSave(); });
   document.querySelectorAll('.adjustment-controls input[type="range"]').forEach(input => input.addEventListener('input', () => {
@@ -909,6 +1129,7 @@
   $('openProjectBtn').addEventListener('click', () => $('projectInput').click()); $('exportProjectBtn').addEventListener('click', exportProject);
   $('projectInput').addEventListener('change', event => { importProjectFile(event.target.files?.[0]); event.target.value = ''; });
   $('clearSelectionBtn').addEventListener('click', cancelSelection);
+  $('finishPolygonBtn').addEventListener('click', finishPolygonSelection);
   $('rotateSelectionBtn').addEventListener('click', rotateSelection);
   $('deleteSelectionBtn').addEventListener('click', clearSelectedPixels);
   $('helpBtn').addEventListener('click', () => els.dialog.showModal()); els.dialog.querySelectorAll('[data-close-dialog]').forEach(button => button.addEventListener('click', () => els.dialog.close()));
@@ -935,9 +1156,10 @@
     if ((event.metaKey || event.ctrlKey) && key === 'z') { event.preventDefault(); if (event.shiftKey) redo(); else undo(); return; }
     if ((event.metaKey || event.ctrlKey) && key === 'y') { event.preventDefault(); redo(); return; }
     if (!event.metaKey && !event.ctrlKey) {
-      const map = {b:'brush',e:'eraser',f:'fill',r:'rect',o:'ellipse',l:'line',m:'select',i:'eyedrop',v:'pan'};
+      const map = {b:'brush',e:'eraser',f:'fill',r:'rect',o:'ellipse',l:'line',m:'select',q:'lasso',p:'polygon',i:'eyedrop',v:'pan'};
       if (map[key]) setTool(map[key]);
       if (key === 'delete' || key === 'backspace') clearSelectedPixels();
+      if (key === 'enter' && state.polygonPoints) finishPolygonSelection();
       if (key === 'escape') cancelSelection();
     }
   });
