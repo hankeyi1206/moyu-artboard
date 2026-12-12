@@ -1,0 +1,18 @@
+{
+  "id": "./",
+  "name": "墨屿画板 · 创作工作室",
+  "short_name": "墨屿画板",
+  "description": "免费、触屏友好的网页绘画工作室",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f4f5f0",
+  "theme_color": "#f4f5f0",
+  "categories": ["art", "design", "productivity"],
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" },
+    { "src": "apple-touch-icon.png", "sizes": "180x180", "type": "image/png", "purpose": "any" }
+  ]
+}

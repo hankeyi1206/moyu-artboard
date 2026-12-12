@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f4f5f0">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="墨屿画板">
+  <meta name="description" content="墨屿画板是一款免费、触屏友好的网页绘画工作室。">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+  <title>墨屿画板 · 创作工作室</title>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="./" aria-label="墨屿画板首页">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40"><rect width="40" height="40" rx="13" fill="#236d60"/><path d="M9 25.5c5.8-1.3 10.7-6.4 14.3-12.7 1.3-2.2 4.6-1.1 4.3 1.4-.7 5.8-3.4 10.5-7 14.2-2.1 2.1-6.4 4.4-10.7 3.8-3-.4-3.7-5.9-.9-6.7Z" fill="#f5f4ed"/><circle cx="29.5" cy="28.5" r="4.3" fill="#f0a07d"/></svg></span>
+        <span class="brand-copy"><strong>墨屿</strong><small>DRAWING STUDIO</small></span>
+      </a>
+      <div class="project-title"><span class="project-dot"></span><input id="projectName" value="晴日小岛" aria-label="作品名称" maxlength="40"><span class="save-state" id="saveState">本地草稿</span></div>
+      <div class="top-actions">
+        <button class="icon-button history-button" id="undoBtn" title="撤销 Ctrl/⌘ Z" aria-label="撤销" disabled><span class="icon">↶</span></button>
+        <button class="icon-button history-button" id="redoBtn" title="重做 Ctrl/⌘ Shift Z" aria-label="重做" disabled><span class="icon">↷</span></button>
+        <span class="action-separator"></span>
+        <button class="zoom-control" id="zoomOut" aria-label="缩小画布">−</button><span class="zoom-readout" id="zoomReadout">100%</span><button class="zoom-control" id="zoomIn" aria-label="放大画布">+</button>
+        <button class="mobile-inspector-toggle icon-button" id="inspectorToggle" title="颜色与图层" aria-label="打开颜色与图层面板">☷</button>
+        <button class="button button-quiet" id="saveBtn"><span class="button-icon">↥</span><span>保存草稿</span></button>
+        <button class="button button-primary" id="exportBtn"><span class="button-icon">↓</span><span>导出 PNG</span></button>
+        <button class="icon-button help-button" id="helpBtn" title="使用帮助" aria-label="使用帮助">?</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <nav class="tool-rail" aria-label="绘画工具">
+        <div class="tool-group">
+          <button class="tool-button active" data-tool="brush" title="画笔 (B)" aria-label="画笔"><span class="tool-glyph">✎</span><span>画笔</span></button>
+          <button class="tool-button" data-tool="eraser" title="橡皮 (E)" aria-label="橡皮擦"><span class="tool-glyph">▱</span><span>橡皮</span></button>
+          <button class="tool-button" data-tool="line" title="直线 (L)" aria-label="直线"><span class="tool-glyph">╱</span><span>直线</span></button>
+          <button class="tool-button" data-tool="rect" title="矩形 (R)" aria-label="矩形"><span class="tool-glyph">□</span><span>矩形</span></button>
+          <button class="tool-button" data-tool="ellipse" title="椭圆 (O)" aria-label="椭圆"><span class="tool-glyph">◯</span><span>椭圆</span></button>
+          <button class="tool-button" data-tool="fill" title="油漆桶 (F)" aria-label="填充"><span class="tool-glyph">▨</span><span>填充</span></button>
+          <button class="tool-button" data-tool="select" title="矩形选区 (M)" aria-label="矩形选区"><span class="tool-glyph">▧</span><span>选区</span></button>
+          <button class="tool-button" data-tool="eyedrop" title="吸管 (I)" aria-label="吸管"><span class="tool-glyph">⌖</span><span>吸管</span></button>
+          <button class="tool-button" data-tool="pan" title="移动画布 (空格)" aria-label="移动画布"><span class="tool-glyph">✥</span><span>移动</span></button>
+        </div>
+        <div class="tool-divider"></div>
+        <div class="quick-toggles">
+          <button class="mini-toggle" id="symmetryBtn" title="垂直对称绘画"><span class="toggle-icon">◐</span><span>对称</span></button>
+          <button class="mini-toggle" id="pixelBtn" title="像素画模式"><span class="toggle-icon">▦</span><span>像素</span></button>
+        </div>
+      </nav>
+
+      <section class="canvas-zone" aria-label="绘画画布">
+        <div class="canvas-header">
+          <div class="canvas-caption"><span class="canvas-status"></span><strong>画布</strong><span class="canvas-dimensions" id="dimensionLabel">1200 × 900 px</span></div>
+          <div class="canvas-actions"><button class="text-button" id="fitBtn">适合屏幕</button><button class="text-button" id="clearSelectionBtn" hidden>取消选区</button><button class="text-button" id="importBtn">＋ 导入图片</button><input type="file" id="imageInput" accept="image/*" hidden></div>
+        </div>
+        <div class="viewport" id="viewport" aria-label="绘画区域，支持触摸绘制与双指缩放">
+          <div class="artboard" id="artboard">
+            <div class="paper-grid"></div>
+            <canvas id="onionCanvas" class="onion-canvas" width="1200" height="900" aria-hidden="true"></canvas>
+            <canvas id="overlayCanvas" class="overlay-canvas" width="1200" height="900" aria-hidden="true"></canvas>
+          </div>
+          <div class="viewport-hint" id="viewportHint"><span class="hint-spark">✦</span>从一笔开始，让灵感落在纸上</div>
+          <div class="floating-zoom"><button id="floatZoomOut" aria-label="缩小">−</button><span id="floatZoom">100%</span><button id="floatZoomIn" aria-label="放大">+</button></div>
+          <div class="symmetry-guide" id="symmetryGuide" aria-hidden="true"></div>
+        </div>
+        <div class="statusbar"><span id="toolStatus">柔边画笔 · 18 px</span><span class="status-shortcuts">B 画笔　E 橡皮　F 填充　⌘Z 撤销</span><span id="cursorPosition">准备创作</span></div>
+      </section>
+
+      <aside class="inspector" id="inspector" aria-label="颜色、笔刷和图层面板">
+        <div class="inspector-heading"><div><strong>创作面板</strong><small>颜色 · 笔刷 · 图层</small></div><button class="close-inspector" id="closeInspector" aria-label="关闭面板">×</button></div>
+        <section class="panel-section color-section">
+          <div class="section-heading"><h2>颜色</h2><button class="subtle-action" id="swapColors" title="交换前景色与背景色">⇄</button></div>
+          <div class="color-picker-row"><label class="color-well" for="colorPicker"><input type="color" id="colorPicker" value="#236d60" aria-label="选择绘画颜色"><span class="color-well-inner" id="colorWell"></span></label><div class="color-input-wrap"><span>#</span><input id="hexInput" value="236d60" maxlength="6" aria-label="颜色十六进制值"></div><button class="add-swatch" id="addSwatch" title="加入自选色">＋</button></div>
+          <div class="palette" id="palette" aria-label="预设色板"></div>
+        </section>
+        <section class="panel-section brush-section">
+          <div class="section-heading"><h2>笔刷</h2><button class="subtle-action" id="brushPresetBtn" title="切换笔刷预设">柔边 ▾</button></div>
+          <div class="brush-preview-wrap"><div class="brush-preview" id="brushPreview"></div><span id="brushPreviewLabel">柔边圆头</span></div>
+          <label class="slider-label"><span>大小</span><span class="slider-value" id="sizeValue">18 px</span><input type="range" id="sizeSlider" min="1" max="160" value="18"></label>
+          <label class="slider-label"><span>不透明度</span><span class="slider-value" id="opacityValue">85%</span><input type="range" id="opacitySlider" min="5" max="100" value="85"></label>
+          <div class="brush-presets" id="brushPresets" hidden><button data-preset="soft">柔边圆头</button><button data-preset="pencil">铅笔</button><button data-preset="marker">马克笔</button><button data-preset="pixel">像素笔</button></div>
+        </section>
+        <section class="panel-section layer-section">
+          <div class="section-heading"><div class="layer-title"><h2>图层</h2><span class="layer-count" id="layerCount">1</span></div><button class="add-layer" id="addLayer" title="新建图层">＋</button></div>
+          <div class="layer-controls"><label>当前图层不透明度 <span id="layerOpacityValue">100%</span></label><input type="range" id="layerOpacitySlider" min="0" max="100" value="100"></div>
+          <div class="layer-list" id="layerList"></div>
+          <div class="layer-footer"><button id="duplicateLayer">复制图层</button><button id="deleteLayer">删除图层</button></div>
+        </section>
+        <section class="panel-section studio-tips"><span class="tip-mark">✦</span><p><strong>小贴士</strong><br>双指缩放画布，按住空格拖动。作品仅保存在当前设备。</p></section>
+      </aside>
+    </main>
+
+    <section class="timeline" id="timeline" aria-label="动画帧时间轴">
+      <div class="timeline-head"><div class="timeline-title"><span class="timeline-icon">▤</span><div><strong>动画时间轴</strong><small>逐帧绘制 · 本机预览</small></div></div><div class="timeline-actions"><button class="timeline-button" id="onionBtn" title="显示上一帧洋葱皮">◉ 洋葱皮</button><label class="fps-label">FPS <select id="fpsSelect" aria-label="每秒帧数"><option value="2">2</option><option value="4" selected>4</option><option value="6">6</option><option value="8">8</option><option value="12">12</option></select></label><button class="timeline-button" id="playBtn" title="播放动画">▶ 预览</button></div></div>
+      <div class="frame-strip"><button class="frame-add" id="addFrame" title="新增空白帧"><span>＋</span><small>新帧</small></button><button class="frame-add duplicate-frame" id="duplicateFrame" title="复制当前帧"><span>▣</span><small>复制</small></button><div class="frames" id="framesList"><span class="timeline-empty">开始创作后，可添加并播放动画帧</span></div><div class="frame-tools"><button id="prevFrame" title="上一帧">‹</button><button id="nextFrame" title="下一帧">›</button><button id="deleteFrame" title="删除当前帧">⌫</button></div></div>
+    </section>
+  </div>
+
+  <dialog id="helpDialog" class="help-dialog">
+    <div class="dialog-head"><div><span class="dialog-kicker">QUICK GUIDE</span><h2>开始创作</h2></div><button class="dialog-close" data-close-dialog aria-label="关闭">×</button></div>
+    <div class="help-content">
+      <div class="help-card"><span>01</span><div><strong>画下第一笔</strong><p>选择画笔、橡皮或形状工具，在画布上绘制。手机和平板可直接用手指操作。</p></div></div>
+      <div class="help-card"><span>02</span><div><strong>整理你的作品</strong><p>右侧面板可调颜色、笔刷和图层。添加图层后可独立控制显示与透明度。</p></div></div>
+      <div class="help-card"><span>03</span><div><strong>保存与导出</strong><p>草稿保存在这台设备的浏览器中；点“导出 PNG”即可保存透明背景作品。</p></div></div>
+      <div class="install-note"><strong>添加到 iPhone 主屏幕</strong><p>在 Safari 打开本页 → 点“分享” → 选择“添加到主屏幕” → 打开“作为网页 App 打开” → 点“添加”。</p></div>
+    </div>
+  </dialog>
+  <script src="app.js" defer></script>
+</body>
+</html>
